@@ -279,7 +279,7 @@ def create_app(m: Manager, on_request=None) -> FastAPI:
                           "positions": sum(not e.is_dust(h) for h in e.store.holdings().values())})
         group = list(engines.values())
         return {**overview.combine(items, group, group[0].clock()), "wallets": items,
-                "events": overview.merged_events(group)}
+                "events": overview.merged_events(group), "usdt_tmn": await m.shared.usdt_tmn()}
 
     @api.get("/overview/equity")
     async def get_overview_equity(range: Literal["1d", "7d", "30d", "all"] = "7d", engines: dict = Depends(runner)):

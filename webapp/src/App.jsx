@@ -17,6 +17,39 @@ const coin = (s) => s.replace(/USDT$/, "");
 const when = (t) =>
   new Date(t * 1000).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 const month = (t) => new Date(t * 1000).toLocaleDateString("en-GB", { month: "short", year: "numeric" });
+const toman = (v) => Math.round(v).toLocaleString("en-US");
+
+function moneyView(unit, rate) {
+  const tmn = unit === "TMN" && rate > 0;
+  const scale = tmn ? rate : 1;
+  const unitName = tmn ? "TMN" : "USDT";
+  return {
+    unit: unitName,
+    rate: tmn ? rate : 0,
+    plain: (v) => (tmn ? toman(v * scale) : num(v)),
+    signed: (v) => {
+      const x = v * scale;
+      if (!tmn) return money(v);
+      const d = Math.round(x);
+      return `${sign(d)}${toman(Math.abs(d))}`;
+    },
+  };
+}
+
+function QuoteToggle({ unit, setUnit, rate }) {
+  if (!(rate > 0)) return null;
+  return (
+    <div className="quote">
+      <div className="seg" role="group" aria-label="Display currency">
+        {["USDT", "TMN"].map((u) => (
+          <button key={u} type="button" className={unit === u ? "on" : ""} aria-pressed={unit === u}
+            onClick={() => setUnit(u)}>{u}</button>
+        ))}
+      </div>
+      <small>1 USDT = {toman(rate)} TMN</small>
+    </div>
+  );
+}
 
 const TABS = [
   ["home", "Overview", "M3 13h8V3H3zm10 8h8V11h-8zM3 21h8v-6H3zm10-18v6h8V3z"],
@@ -44,6 +77,13 @@ function Dashboard({ me, setMe, reload }) {
   const [tab, setTab] = useState("home");
   const [toast, setToast] = useState(null);
   const [picked, setPicked] = useState(null);
+  const [unit, setUnit] = useState(() => {
+    try { return localStorage.getItem("quote") === "TMN" ? "TMN" : "USDT"; } catch { return "USDT"; }
+  });
+  const chooseUnit = (next) => {
+    setUnit(next);
+    try { localStorage.setItem("quote", next); } catch { /* private mode */ }
+  };
   const all = usePoll("/overview");
   const o = all.data;
   const wallets = o?.wallets || me.wallets || [];
@@ -95,7 +135,7 @@ function Dashboard({ me, setMe, reload }) {
         </button>
       )}
       <main>
-        {tab === "home" && <Home s={o} onOpen={(id) => { setPicked(id); go("positions"); }} />}
+        {tab === "home" && <Home s={o} unit={unit} setUnit={chooseUnit} onOpen={(id) => { setPicked(id); go("positions"); }} />}
         {scoped && !s && <Loading q={summary} />}
         {scoped && s && (
           <Fragment key={wallet}>
@@ -106,7 +146,7 @@ function Dashboard({ me, setMe, reload }) {
               refresh={() => Promise.all([summary.reload(), all.reload()])} notify={setToast} />}
           </Fragment>
         )}
-        {tab === "wallets" && <Wallets me={me} setMe={changed} notify={setToast} />}
+        {tab === "wallets" && <Wallets me={me} setMe={changed} notify={setToast} unit={unit} setUnit={chooseUnit} rate={o.usdt_tmn} />}
         {tab === "account" && <Account me={me} setMe={changed} reload={reload} notify={setToast} />}
       </main>
       {toast && (
@@ -151,7 +191,7 @@ const Stat = ({ label, value, cls = "" }) => (
 );
 const Loading = ({ q }) => <p className="muted pad">{q.error ? q.error.message : "Loading…"}</p>;
 
-function Chart({ points, label }) {
+function Chart({ points, label, format = num }) {
   const [hover, setHover] = useState(null);
   if (points.length < 2) return <p className="muted chart-empty">The chart fills in as the bot runs.</p>;
   const W = 340, H = 140;
@@ -174,7 +214,7 @@ function Chart({ points, label }) {
   const h = hover != null && points[hover];
   return (
     <div className="chart">
-      <div className="chart-tip">{h ? `${num(h[1])} USDT · ${label(h[0])}` : "\u00a0"}</div>
+      <div className="chart-tip">{h ? `${format(h[1])} · ${label(h[0])}` : "\u00a0"}</div>
       <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label="Equity chart"
         onPointerMove={move} onPointerDown={move} onPointerLeave={() => setHover(null)}>
         <path d={`${line}L${W},${H}L0,${H}Z`} fill={color} opacity="0.12" />
@@ -186,21 +226,24 @@ function Chart({ points, label }) {
   );
 }
 
-function Home({ s, onOpen }) {
+function Home({ s, unit, setUnit, onOpen }) {
   const [range, setRange] = useState("7d");
   const eq = usePoll(`/overview/equity?range=${range}`, 30000);
   const many = s.wallets.length > 1;
+  const fx = moneyView(unit, s.usdt_tmn);
   const seen = useRef(s.budget);
   useEffect(() => {
     if (seen.current !== s.budget) { seen.current = s.budget; eq.reload(); }
   }, [s.budget]);
+  const points = eq.data && (fx.rate ? eq.data.points.map(([t, v]) => [t, v * fx.rate]) : eq.data.points);
   return (
     <>
       <section className="card hero">
-        <span className="muted">{many ? `Total equity, ${s.wallets.length} wallets (USDT)` : "Equity (USDT)"}</span>
-        <div className="big">{num(s.equity)}</div>
-        <div className={tone(s.pnl)}>{money(s.pnl)} ({spct(s.pnl_pct)}) all time</div>
-        {eq.data ? <Chart points={eq.data.points} label={when} /> : <Loading q={eq} />}
+        <QuoteToggle unit={unit} setUnit={setUnit} rate={s.usdt_tmn} />
+        <span className="muted">{many ? `Total equity, ${s.wallets.length} wallets (${fx.unit})` : `Equity (${fx.unit})`}</span>
+        <div className={`big ${fx.rate ? "tmn" : ""}`}>{fx.plain(s.equity)}</div>
+        <div className={tone(s.pnl)}>{fx.signed(s.pnl)} ({spct(s.pnl_pct)}) all time</div>
+        {points ? <Chart points={points} label={when} format={(v) => `${fx.plain(fx.rate ? v / fx.rate : v)} ${fx.unit}`} /> : <Loading q={eq} />}
         <div className="seg">
           {["1d", "7d", "30d", "all"].map((r) => (
             <button key={r} className={r === range ? "on" : ""} onClick={() => setRange(r)}>{r}</button>
@@ -208,9 +251,9 @@ function Home({ s, onOpen }) {
         </div>
       </section>
       <section className="grid">
-        <Stat label="Today" value={<>{money(s.day_pnl)} <span className={`sub ${tone(s.day_pnl)}`}>{spct(s.day_pnl_pct)}</span></>} cls={tone(s.day_pnl)} />
-        <Stat label="Invested" value={`${num(s.invested)} · ${pct(s.equity ? s.invested / s.equity : 0, 0)}`} />
-        <Stat label="Cash" value={num(s.cash)} />
+        <Stat label="Today" value={<>{fx.signed(s.day_pnl)} <span className={`sub ${tone(s.day_pnl)}`}>{spct(s.day_pnl_pct)}</span></>} cls={tone(s.day_pnl)} />
+        <Stat label="Invested" value={`${fx.plain(s.invested)} · ${pct(s.equity ? s.invested / s.equity : 0, 0)}`} />
+        <Stat label="Cash" value={fx.plain(s.cash)} />
         <Stat label="From peak" value={s.drawdown > 0.0005 ? `−${pct(s.drawdown)}` : "0.0%"} />
       </section>
       {many && (
@@ -221,12 +264,12 @@ function Home({ s, onOpen }) {
               <button className="row wallet-row" key={w.id} onClick={() => onOpen(w.id)}>
                 <span className="between">
                   <span className="grow"><b>{w.name}</b><small>{w.title}{w.status !== "running" && ` · ${w.status}`}</small></span>
-                  <span className="right"><b>{num(w.equity)} USDT</b><small className={tone(w.pnl)}>{money(w.pnl)} ({spct(w.pnl_pct)})</small></span>
+                  <span className="right"><b>{fx.plain(w.equity)} {fx.unit}</b><small className={tone(w.pnl)}>{fx.signed(w.pnl)} ({spct(w.pnl_pct)})</small></span>
                 </span>
                 <span className="share" aria-hidden="true"><i style={{ width: `${s.equity ? (w.equity / s.equity) * 100 : 0}%` }} /></span>
                 <span className="facts">
-                  <span><small>Today</small><span className={tone(w.day_pnl)}>{money(w.day_pnl)}</span></span>
-                  <span><small>Allocated</small>{num(w.budget)}</span>
+                  <span><small>Today</small><span className={tone(w.day_pnl)}>{fx.signed(w.day_pnl)}</span></span>
+                  <span><small>Allocated</small>{fx.plain(w.budget)}</span>
                   <span><small>Invested</small>{pct(w.equity ? w.invested / w.equity : 0, 0)}</span>
                   <span><small>Positions</small>{w.positions}</span>
                 </span>

@@ -269,6 +269,7 @@ async def test_wallets_and_legacy_ledger(client, manager, tmp_path):
     assert {s["name"] for s in me["strategies"] if s["qualified"]} == {
         "trend_ensemble", "breakout_ensemble", "diversified_trend"}
     view = (await client.get("/api/account/wallet")).json()
+    assert view["usdt_tmn"] == 300000
     assert {c["asset"] for c in view["coins"]} >= {"USDT", "BTC", "ETH"}
     assert view["allocated"] == 100 and view["unallocated"] == 99900
 
@@ -321,6 +322,7 @@ async def test_overview_combines_wallets(anon, manager):
 
     o = (await anon.get("/api/overview")).json()
     assert o["equity"] == 30 and o["budget"] == 30 and o["cash"] == 30 and o["pnl"] == 0
+    assert o["usdt_tmn"] == 300000
     assert [w["name"] for w in o["wallets"]] == ["Main", "Two", "Three"]
     assert {(ev["wallet"], ev["message"]) for ev in o["events"]} >= {("Two", "hello 1")}
     pts = (await anon.get("/api/overview/equity?range=1d")).json()["points"]

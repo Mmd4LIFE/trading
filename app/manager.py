@@ -437,7 +437,7 @@ class Manager:
             else:
                 unallocated = room
         return {"coins": coins, "allocated": allocated, "unallocated": unallocated,
-                "wallets": self.wallet_summaries(uid)}
+                "wallets": self.wallet_summaries(uid), "usdt_tmn": await self.shared.usdt_tmn()}
 
     def wallet_summaries(self, uid) -> list[dict]:
         out = []

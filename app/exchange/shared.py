@@ -27,6 +27,25 @@ class SharedMarket:
     async def markets(self):
         return await self._cached("markets", 1800, self.client.markets)
 
+    async def usdt_tmn(self) -> float | None:
+        """Live USDT price in toman, or None when Wallex does not quote it."""
+        async def load():
+            book = getattr(self.client, "book", None)
+            if book:
+                try:
+                    mid = (await book("USDTTMN")).mid
+                    if mid > 0:
+                        return mid
+                except Exception:
+                    pass
+            market = (await self.client.markets()).get("USDTTMN")
+            return market.price if market and market.price > 0 else None
+
+        try:
+            return await self._cached("usdt_tmn", 20, load, valid=lambda v: bool(v))
+        except Exception:
+            return None
+
     async def candles(self, symbol, resolution, start, end):
         return await self._cached((symbol, resolution, start, end), 1800,
                                   lambda: self.client.candles(symbol, resolution, start, end),

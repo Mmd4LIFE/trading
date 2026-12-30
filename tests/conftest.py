@@ -21,7 +21,9 @@ class FakeMarket:
         self.connected = True
 
     async def markets(self):
-        return {s: Market(s, s[:-4], "USDT", p, 1e6, 8, 2, 1.0, True) for s, p in self.px.items()}
+        out = {s: Market(s, s[:-4], "USDT", p, 1e6, 8, 2, 1.0, True) for s, p in self.px.items()}
+        out["USDTTMN"] = Market("USDTTMN", "USDT", "TMN", 300000.0, 1e6, 2, 0, 1.0, True)
+        return out
 
     async def fees(self):
         return {}

@@ -1,0 +1,72 @@
+# Secrets and local configuration
+.env
+.env.*
+*.env
+!.env.example
+*.key
+*.pem
+*.crt
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+*.token
+*-token
+credentials*.json
+secrets/
+.secrets
+.cloudflared/
+.npmrc
+.netrc
+
+# Runtime data: accounts, ledgers, downloaded candles, backups
+# Anchored to the root so the app/data package stays tracked.
+/data/
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.bak
+*.dump
+*.sql
+*.log
+logs/
+backups/
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+
+# Python
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Frontend
+node_modules/
+dist/
+.vite/
+*.local
+npm-debug.log*
+
+# Editors, OS and local tooling
+.idea/
+.vscode/
+.cursor/
+.claude/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+docker-compose.override.yml

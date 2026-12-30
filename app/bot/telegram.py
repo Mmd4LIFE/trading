@@ -196,13 +196,14 @@ class TelegramBot:
             text = "Cancelled."
             if c.data != "cancel":
                 engines = self.manager.engines(c.from_user.id)
-                try:
-                    if not engines:
-                        text = "Trading is not set up."
-                    else:
-                        text = "\n".join([await e.control(c.data) for e in engines])
-                except ControlError as err:
-                    text = str(err)
+                lines = []
+                for e in engines:
+                    try:
+                        line = await e.control(c.data)
+                    except ControlError as err:
+                        line = str(err)
+                    lines.append(f"{e.label}: {line}" if len(engines) > 1 else line)
+                text = "\n".join(lines) or "Trading is not set up."
             await self._edit(c, text)
 
         r.include_router(owned)

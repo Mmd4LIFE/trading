@@ -11,7 +11,8 @@ CORE = ("BTCUSDT", "ETHUSDT")
 HISTORY_DAYS = ensemble.HISTORY_DAYS
 BREAKOUT_LOOKBACKS = (10, 20, 30, 60, 90, 150)
 DIVERSIFIED_SLOTS = 3
-UNIVERSE_SIZE = 8
+# The markets diversified trend was backtested on.
+UNIVERSE = ("BTCUSDT", "ETHUSDT", "XRPUSDT", "PEPEUSDT", "SOLUSDT", "BNBUSDT", "TRXUSDT", "ARBUSDT")
 
 STRATEGIES = {
     "trend_ensemble": {
@@ -95,8 +96,13 @@ def breakout_targets(closes: dict[str, np.ndarray], target_vol: float) -> dict[s
     return out
 
 
-def diversified_targets(closes: dict[str, np.ndarray], volumes: dict[str, np.ndarray], held: list[str],
-                        day: int, target_vol: float) -> tuple[dict[str, dict], list[str]]:
+def week(day: int) -> int:
+    """Week number, starting on Monday."""
+    return (day + 3) // 7
+
+
+def diversified_targets(closes: dict[str, np.ndarray], volumes: dict[str, np.ndarray], held: list[str] | None,
+                        target_vol: float) -> tuple[dict[str, dict], list[str]]:
     ranked = []
     stats = {}
     for sym, close in closes.items():
@@ -110,12 +116,10 @@ def diversified_targets(closes: dict[str, np.ndarray], volumes: dict[str, np.nda
         if liq >= 5000 and score >= 0.6 and np.isfinite(mom) and np.isfinite(vol) and vol > 0:
             ranked.append((mom / vol, sym))
     ranked.sort(reverse=True)
-    monday = (day + 3) % 7 == 0
-    chosen = [s for _, s in ranked[:DIVERSIFIED_SLOTS]] if monday or not held else [s for s in held if s in stats]
-    if not chosen:
-        chosen = [s for _, s in ranked[:DIVERSIFIED_SLOTS]]
+    # held=None means it is time to pick again; otherwise keep this week's picks, even if there were none.
+    chosen = [s for _, s in ranked[:DIVERSIFIED_SLOTS]] if held is None else [s for s in held if s in stats]
     out = {}
-    for sym in set(closes) | set(chosen):
+    for sym in closes:
         score, vol, mom, liq = stats.get(sym, (0.0, float("nan"), 0.0, 0.0))
         weight = _weight(score, vol, DIVERSIFIED_SLOTS, target_vol) if sym in chosen else 0.0
         out[sym] = {"score": score, "weight": weight, "up": int(round(score * 5)), "total": 5,

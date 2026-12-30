@@ -303,3 +303,59 @@ async def test_wallets_and_legacy_ledger(client, manager, tmp_path):
     assert manager.s.wallet_db(uid, manager.accounts.wallets(uid)[0]["id"], mode).exists()
     assert not old.exists()
     assert manager.engine(42).store.get("budget") == 100
+
+
+async def test_overview_combines_wallets(anon, manager):
+    manager.accounts.ensure_owner(42)
+    await manager.connect(42, KEY_A)
+    assert (await anon.get("/api/overview")).status_code == 412
+    await manager.configure(42, "paper", 10)
+    await manager.add_wallet(42, "Two", "breakout_ensemble", 10)
+    await manager.add_wallet(42, "Three", "diversified_trend", 10)
+    now = time.time()
+    for i, e in enumerate(manager.engines(42)):
+        e.clock = lambda: now
+        e.store.add_equity(now - 3000 + i * 1000, 10.0, 0.0)
+        e.store.set("day_start", 10.0)
+        e.store.add_event("info", "x", f"{e.label}: hello {i}")
+
+    o = (await anon.get("/api/overview")).json()
+    assert o["equity"] == 30 and o["budget"] == 30 and o["cash"] == 30 and o["pnl"] == 0
+    assert [w["name"] for w in o["wallets"]] == ["Main", "Two", "Three"]
+    assert {(ev["wallet"], ev["message"]) for ev in o["events"]} >= {("Two", "hello 1")}
+    pts = (await anon.get("/api/overview/equity?range=1d")).json()["points"]
+    assert len(pts) == 4 and all(v == 30 for _, v in pts)  # new wallets are not shown as profit
+
+    a, b, c = manager.engines(42)
+    a.store.set("cash", 11.0)
+    b.store.set("cash", 9.5)
+    b.store.set("status", "paused")
+    o = (await anon.get("/api/overview")).json()
+    assert o["equity"] == pytest.approx(30.5) and o["pnl"] == pytest.approx(0.5)
+    assert o["day_pnl"] == pytest.approx(0.5) and o["pnl_pct"] == pytest.approx(0.5 / 30)
+    assert o["status"] == "paused" and o["running"] == 2
+    assert [w["pnl"] for w in o["wallets"]] == pytest.approx([1.0, -0.5, 0.0])
+
+    wid = o["wallets"][2]["id"]
+    await manager.resize_wallet(42, wid, 20)
+    o = (await anon.get("/api/overview")).json()
+    assert o["equity"] == pytest.approx(40.5) and o["pnl"] == pytest.approx(0.5)
+    pts = (await anon.get("/api/overview/equity?range=all")).json()["points"]
+    assert pts[0][1] == pytest.approx(40) and pts[-1][1] == pytest.approx(40.5)
+    assert (await anon.get(f"/api/summary?wallet={wid}")).json()["wallet"] == wid
+
+
+async def test_live_wallets_share_one_account(anon, manager):
+    manager.accounts.ensure_owner(42)
+    await manager.connect(42, KEY_B)  # 60 USDT
+    await manager.configure(42, "live", 30, True)
+    await run(manager.engine(42))
+    assert (await anon.get("/api/account/wallet")).json()["unallocated"] < 60
+    r = await anon.post("/api/wallets", json={"name": "B", "strategy": "trend_ensemble", "budget": 80})
+    assert r.status_code == 400
+    r = await anon.post("/api/wallets", json={"name": "B", "strategy": "trend_ensemble", "budget": 20})
+    wid = r.json()["wallets"][1]["id"]
+    for e in manager.engines(42):
+        await run(e)
+    assert all(e.status == "running" for e in manager.engines(42))
+    assert (await anon.delete(f"/api/wallets/{wid}")).status_code == 400

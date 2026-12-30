@@ -22,7 +22,7 @@ function useAction() {
 
 const ErrorBox = ({ text }) => (text ? <div className="banner bad" role="alert">{text}</div> : null);
 
-function Confirm({ title, text, label, danger, onConfirm, onClose }) {
+export function Confirm({ title, text, label, danger, onConfirm, onClose }) {
   const { busy, error, act } = useAction();
   return (
     <div className="overlay" onClick={() => !busy && onClose()}>

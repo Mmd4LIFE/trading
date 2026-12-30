@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -123,6 +124,17 @@ class Store:
         if rows and out[-1] is not rows[-1]:
             out.append(rows[-1])
         return [[r["ts"], r["equity"]] for r in out]
+
+    def flows(self) -> list[list[float]]:
+        """Budget changes after the ledger started, as [ts, delta]."""
+        recorded = self.get("flows")
+        if recorded is not None:
+            return recorded
+        out = []
+        for ev in self.q("SELECT ts, message FROM events WHERE kind='budget' ORDER BY id"):
+            if m := re.search(r"from ([\d.e+-]+) to ([\d.e+-]+) USDT", ev["message"]):
+                out.append([ev["ts"], float(m[2]) - float(m[1])])
+        return out
 
     def add_event(self, level, kind, message):
         self.x("INSERT INTO events(ts,level,kind,message) VALUES(?,?,?,?)", time.time(), level, kind, message)

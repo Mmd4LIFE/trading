@@ -63,7 +63,7 @@ class Engine:
         self.notify_cb = notify
         self.strategy = strategy if strategy in catalog.STRATEGIES else ensemble.NAME
         self.label = label
-        self.symbols = list(symbols)
+        self.symbols = list(dict.fromkeys([*symbols, *store.holdings()]))
         self.fill_wait, self.clock = fill_wait, clock
         self.lock = lock or asyncio.Lock()
         self.peers = peers or (lambda: [self])
@@ -92,6 +92,7 @@ class Engine:
                 delta = self.s.budget - budget
                 if st.get("cash") + delta < 0:
                     raise ValueError("Cannot reduce the budget below the amount currently invested")
+                st.set("flows", st.flows() + [[self.clock(), delta]])
                 st.set("budget", self.s.budget)
                 st.set("cash", st.get("cash") + delta)
                 st.set("peak", st.get("peak") + delta)
@@ -131,23 +132,23 @@ class Engine:
         h = self.store.holding(symbol)
         return bool(h and not self.is_dust(h))
 
-    async def note_position(self, symbol, was_open: bool, reason: str = ""):
+    async def note_position(self, symbol, was_open: bool, reason: str = "") -> bool:
+        """Alert when a fill opens or closes a position. Returns whether it did."""
         now_open = self.position_open(symbol)
         if was_open == now_open:
-            return
-        base = self.markets.get(symbol).base if symbol in self.markets else symbol.replace("USDT", "")
-        h = self.store.holding(symbol)
+            return False
+        base = self.markets[symbol].base if symbol in self.markets else symbol.removesuffix("USDT")
         where = f"{self.label}: " if self.label else ""
+        why = f". {reason}" if reason else ""
+        t = (self.store.q("SELECT * FROM trades WHERE symbol=? ORDER BY id DESC LIMIT 1", symbol) or [None])[0]
+        at = f" at {fmt_price(t['price'])}" if t else ""
         if now_open:
-            value = h["qty"] * self.price(symbol)
-            await self.event("info", "open", f"{where}Opened {base} position, {value:.2f} USDT"
-                             + (f". {reason}" if reason else ""))
+            value = self.store.holding(symbol)["qty"] * self.price(symbol)
+            await self.event("info", "open", f"{where}Opened {base} position: {value:.2f} USDT{at}{why}")
         else:
-            pnl = self.store.q("SELECT pnl FROM trades WHERE symbol=? AND side='SELL' ORDER BY id DESC LIMIT 1",
-                               symbol)
-            extra = f", P&L {pnl[0]['pnl']:+.2f} USDT" if pnl and pnl[0]["pnl"] is not None else ""
-            await self.event("info", "close", f"{where}Closed {base} position{extra}"
-                             + (f". {reason}" if reason else ""))
+            extra = f", P&L {t['pnl']:+.2f} USDT" if t and t["pnl"] is not None else ""
+            await self.event("info", "close", f"{where}Closed {base} position{at}{extra}{why}")
+        return True
 
     # ---------- events ----------
     async def event(self, level, kind, message, alert=True, throttle: float = 0):
@@ -299,21 +300,23 @@ class Engine:
             self.apply(o)
         if o.active:
             o = await self._cancel(o.client_id)
-        if o.filled_qty > 0:
+        if o.filled_qty > 0 and not await self.note_position(symbol, was_open, reason):
             rows = self.store.q("SELECT SUM(fee) f, SUM(pnl) p FROM trades WHERE client_id=?", o.client_id)[0]
             verb = "Bought" if side == "BUY" else "Sold"
             pnl = f", P&L {rows['p']:+.2f} USDT" if rows["p"] is not None else ""
-            await self.event("info", "trade", f"{verb} {o.filled_quote:.2f} USDT of {m.base} at "
+            where = f"{self.label}: " if self.label else ""
+            await self.event("info", "trade", f"{where}{verb} {o.filled_quote:.2f} USDT of {m.base} at "
                              f"{fmt_price(o.avg_price)}{pnl}. {reason}")
-            await self.note_position(symbol, was_open, reason)
         return o.filled_qty
 
     async def drop_stop(self, symbol):
         for row in self.store.active_orders(symbol):
             if row["purpose"] == "stop":
+                was_open = self.position_open(symbol)
                 o = await self._cancel(row["client_id"])
                 if o.filled_qty > 0:
                     await self._stopped(symbol)
+                    await self.note_position(symbol, was_open, "Emergency stop-loss")
         h = self.store.holding(symbol)
         if h:
             h["stop_order"] = ""
@@ -378,8 +381,10 @@ class Engine:
                     if h and h["stop_order"] == row["client_id"]:
                         h["stop_order"] = ""
                         self.store.put_holding(h)
-            elif o.active:
-                await self._cancel(row["client_id"])  # leftover from an interrupted trade
+            else:
+                if o.active:
+                    await self._cancel(row["client_id"])  # leftover from an interrupted trade
+                await self.note_position(row["symbol"], before.get(row["symbol"], False), row["reason"] or "")
 
     async def check_stops(self):
         for sym, h in self.store.holdings().items():
@@ -402,7 +407,12 @@ class Engine:
         balances = await self.broker.balances()
         if balances is None:
             return
-        peers = self.peers()
+        peers = self.peers() or [self]
+        others = [p for p in peers if p is not self and p.store.active_orders()]
+        for p in others:  # another wallet's stop may have filled since its last check
+            await p.sync_orders()
+        if others:
+            balances = await self.broker.balances()
         stores = [p.store for p in peers]
         for o in await self.broker.open_orders():
             if o.client_id.startswith(PREFIX) and not any(st.order(o.client_id) for st in stores):
@@ -435,10 +445,10 @@ class Engine:
                 vols[int(r[0])] = r[4] * r[5]
         if not closes or max(closes) < today - DAY:
             raise WallexError(f"{symbol}: yesterday's daily candle is not available yet")
-        out_c, out_v, last_c, last_v = [], [], None, 0.0
+        out_c, out_v, last_c = [], [], None
         for t in range(min(closes), today, DAY):
             last_c = closes.get(t, last_c)
-            last_v = vols.get(t, last_v)
+            last_v = vols.get(t, 0.0)
             out_c.append(last_c)
             out_v.append(last_v)
         return np.array(out_c), np.array(out_v)
@@ -448,37 +458,36 @@ class Engine:
 
     async def strategy_signals(self) -> dict[str, dict]:
         markets = await self.client.markets()
+        held = self.store.holdings()
         if self.strategy == "diversified_trend":
-            symbols = [s for s in markets if s.endswith("USDT")]
-            symbols = sorted(symbols, key=lambda s: -markets[s].volume_24h)[: catalog.UNIVERSE_SIZE]
-            for s in catalog.CORE:
-                if s in markets and s not in symbols:
-                    symbols.append(s)
+            symbols = [s for s in catalog.UNIVERSE if s in markets]
         else:
             symbols = list(catalog.CORE)
         closes, volumes = {}, {}
         for s in symbols:
-            if s not in markets:
-                continue
-            try:
-                closes[s], volumes[s] = await self.daily_history(s)
-            except (WallexError, ValueError):
-                if s in catalog.CORE and self.strategy != "diversified_trend":
-                    raise
+            # A failed download delays the whole rebalance so that no coin is sold on missing data.
+            closes[s], volumes[s] = await self.daily_history(s)
         if self.strategy == "breakout_ensemble":
             signals = catalog.breakout_targets(closes, self.risk.target_vol)
         elif self.strategy == "diversified_trend":
-            held = self.store.get("selected", [])
-            signals, chosen = catalog.diversified_targets(closes, volumes, held, utc_day(self.clock()),
-                                                          self.risk.target_vol)
+            if not closes:
+                raise WallexError("No markets available for diversified trend")
+            week = catalog.week(utc_day(self.clock()))
+            keep = self.store.get("selected") if self.store.get("selected_week") == week else None
+            signals, chosen = catalog.diversified_targets(closes, volumes, keep, self.risk.target_vol)
             self.store.set("selected", chosen)
+            self.store.set("selected_week", week)
+            wanted = [s for s, v in signals.items() if v["weight"] > 0]
         else:
             signals = catalog.trend_targets(closes, self.risk.target_vol)
-        wanted = [s for s, v in signals.items() if v["weight"] > 0 or self.store.holding(s)]
-        self.symbols = list(dict.fromkeys([*wanted, *self.store.holdings()])) or list(catalog.CORE)
-        missing = [s for s in self.symbols if s not in self.markets]
-        if missing:
+        if self.strategy != "diversified_trend":
+            wanted = list(signals)
+        self.symbols = list(dict.fromkeys([*wanted, *held])) or list(catalog.CORE)
+        if any(s not in self.markets for s in self.symbols):
             await self.load_markets()
+        await self.update_books()
+        if any(s not in self.books for s in self.symbols):
+            raise WallexError("Order book unavailable for " + ", ".join(s for s in self.symbols if s not in self.books))
         return signals
 
     async def rebalance(self):
@@ -601,7 +610,9 @@ class Engine:
     async def close_all(self, reason) -> list[str]:
         failed = []
         for row in self.store.active_orders():
+            was_open = self.position_open(row["symbol"])
             await self._cancel(row["client_id"])
+            await self.note_position(row["symbol"], was_open, row["reason"] or reason)
         for sym, h in self.store.holdings().items():
             h["stop_order"] = ""
             self.store.put_holding(h)
@@ -634,7 +645,8 @@ class Engine:
         await self.load_markets()
         if self.broker.live:
             fees = await self.client.fees()
-            self.taker_fee = max([self.taker_fee] + [fees[s][1] for s in self.symbols if s in fees])
+            universe = catalog.UNIVERSE if self.strategy == "diversified_trend" else self.symbols
+            self.taker_fee = max([self.taker_fee] + [fees[s][1] for s in universe if s in fees])
             exp: date | None = self.s.api_key_expires
             if exp and (exp - date.today()).days <= 7:
                 await self.event("warn", "key", f"Your Wallex API key expires on {exp}.")
@@ -758,7 +770,9 @@ class Engine:
         if action == "cancel_orders":
             rows = self.store.active_orders()
             for row in rows:
+                was_open = self.position_open(row["symbol"])
                 await self._cancel(row["client_id"])
+                await self.note_position(row["symbol"], was_open, row["reason"] or "")
             for h in self.store.holdings().values():
                 h["stop_order"] = ""
                 self.store.put_holding(h)

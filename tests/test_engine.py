@@ -223,3 +223,26 @@ async def test_live_roundtrip_check(monkeypatch, capsys):
     monkeypatch.setattr(check, "LiveBroker", lambda c: FakeLive(Store(":memory:"), m, 0.0013))
     assert await check.roundtrip(Settings(), m)
     assert "sold back" in capsys.readouterr().out
+
+
+async def test_diversified_trades_and_remembers_other_coins(make_engine):
+    from conftest import FakeMarket
+    m = FakeMarket()
+    m.px = {"BTCUSDT": 50000.0, "ETHUSDT": 2000.0, "SOLUSDT": 150.0}
+    orig = m.candles
+
+    async def candles(symbol, *a):
+        return [(*r[:5], 1e6) for r in await orig(symbol, *a)]
+    m.candles = candles
+    e = make_engine(market=m, budget=500)
+    e.strategy = "diversified_trend"
+    await e.start()
+    await e.tick()
+    assert "SOLUSDT" in e.store.holdings()
+    e2 = make_engine(market=m, store=e.store, budget=500)
+    e2.strategy = "diversified_trend"
+    await e2.start()
+    assert "SOLUSDT" in e2.books
+    await e2.control("emergency_stop")
+    assert not e2.store.holdings()
+    assert any("Closed SOL position" in a for a in e2.alerts)

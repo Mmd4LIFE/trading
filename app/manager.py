@@ -306,19 +306,24 @@ class Manager:
                     raise AccountError("The strategy has not passed its backtest")
                 needed = budget
                 if not fresh and wallets:
-                    path = self.s.wallet_db(uid, wallets[0]["id"], "live")
-                    if path.exists():
-                        store = Store(path)
-                        needed = store.get("cash", 0) + budget - store.get("budget", 0)
-                        store.close()
-                        if needed < 0:
+                    needed = 0.0
+                    for w in wallets:
+                        target = budget if len(wallets) == 1 else w["budget"]
+                        path = self.s.wallet_db(uid, w["id"], "live")
+                        part = target
+                        if path.exists():
+                            store = Store(path)
+                            part = store.get("cash", 0) + target - store.get("budget", 0)
+                            store.close()
+                        if part < 0:
                             raise AccountError("That budget is below the amount currently invested")
+                        needed += part
                 free = await self.available(uid)
                 if free + 0.01 < needed:
                     raise AccountError(f"Your Wallex account has {free:.2f} USDT available; {needed:.2f} is needed")
             if mode == "paper":
                 e = self.engine(uid)
-                if u["mode"] == "paper" and e and e.cash + budget - e.store.get("budget") < 0:
+                if u["mode"] == "paper" and e and len(wallets) < 2 and e.cash + budget - e.store.get("budget") < 0:
                     raise AccountError("That budget is below the amount currently invested")
                 await self._guarded_stop(uid, "Close your live positions with Emergency stop before switching to paper.")
                 if u["mode"] != "paper":
@@ -336,6 +341,8 @@ class Manager:
             try:
                 await self._start(uid)
             except ValueError as err:
+                if len(wallets) == 1:
+                    self.accounts.update_wallet(uid, wallets[0]["id"], budget=wallets[0]["budget"])
                 self.accounts.update(uid, mode=u["mode"], budget=u["budget"])
                 if u["mode"]:
                     await self._start(uid)
@@ -400,9 +407,11 @@ class Manager:
         client = self.client_factory(self.accounts.load_key(uid))
         try:
             balances = await client.balances()
+            markets = await self.shared.markets()
+        except WallexError as e:
+            raise AccountError("Could not read your Wallex balances. Try again in a moment.") from e
         finally:
             await client.close()
-        markets = await self.shared.markets()
         coins = []
         for asset, (total, locked) in sorted(balances.items()):
             if total <= 0 and locked <= 0:
@@ -414,6 +423,7 @@ class Manager:
                 price = book.mid if book and book.mid else (markets[sym].price if sym in markets else 0.0)
             coins.append({"asset": asset, "total": total, "locked": locked, "free": max(total - locked, 0.0),
                           "price": price, "value": total * price})
+        coins.sort(key=lambda c: (c["asset"] != "USDT", -c["value"]))
         u = self.accounts.get(uid)
         allocated = self.accounts.allocated(uid)
         free_usdt = next((c["free"] for c in coins if c["asset"] == "USDT"), 0.0)
@@ -461,9 +471,14 @@ class Manager:
             e = self.engine(uid, wallet_id)
             if e and e.cash + budget - e.store.get("budget", 0) < 0:
                 raise AccountError("That budget is below the amount currently invested")
-            self.accounts.update_wallet(uid, wallet_id, budget=budget)
             await self._stop(uid)
-            await self._start(uid)
+            self.accounts.update_wallet(uid, wallet_id, budget=budget)
+            try:
+                await self._start(uid)
+            except ValueError as err:
+                self.accounts.update_wallet(uid, wallet_id, budget=w["budget"])
+                await self._start(uid)
+                raise AccountError(str(err)) from err
 
     async def remove_wallet(self, uid, wallet_id: int):
         async with self.locks[uid]:
@@ -475,6 +490,9 @@ class Manager:
             if u["mode"] == "live" and self._wallet_exposed(uid, wallet_id):
                 raise AccountError("Close this wallet's live positions before removing it")
             await self._stop(uid)
+            if u["mode"] == "live" and self._wallet_exposed(uid, wallet_id):
+                await self._start(uid)
+                raise AccountError("Close this wallet's live positions before removing it")
             self._reset_ledger(uid, u["mode"], wallet_id)
             self.accounts.drop_wallet(uid, wallet_id)
             await self._start(uid)

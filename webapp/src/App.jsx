@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { api, tg, usePoll } from "./api.js";
 import { Account, Gate, Setup } from "./Account.jsx";
 import { Wallets } from "./Wallets.jsx";
@@ -12,6 +12,7 @@ const money = (v) => {
 const pct = (v, d = 1) => (v == null ? "–" : `${num(v * 100, d)}%`);
 const spct = (v, d = 2) => (v == null ? "–" : `${sign(Number((v * 100).toFixed(d)))}${num(Math.abs(v * 100), d)}%`);
 const tone = (v) => (Math.abs(v) < 0.0005 ? "" : v > 0 ? "up" : "down");
+const px = (v) => (v >= 1 || !v ? num(v) : v.toLocaleString("en-US", { maximumSignificantDigits: 4 }));
 const coin = (s) => s.replace(/USDT$/, "");
 const when = (t) =>
   new Date(t * 1000).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -37,13 +38,22 @@ export default function App() {
   return <Dashboard key={me.mode} me={me} setMe={setMe} reload={reload} />;
 }
 
+const SCOPED = ["positions", "history", "strategy", "controls"];
+
 function Dashboard({ me, setMe, reload }) {
   const [tab, setTab] = useState("home");
   const [toast, setToast] = useState(null);
-  const [wallet, setWallet] = useState(me.wallets?.[0]?.id);
+  const [picked, setPicked] = useState(null);
+  const all = usePoll("/overview");
+  const o = all.data;
+  const wallets = o?.wallets || me.wallets || [];
+  const wallet = wallets.some((w) => w.id === picked) ? picked : wallets[0]?.id;
   const q = wallet ? `wallet=${wallet}` : "";
   const summary = usePoll(`/summary?${q}`);
-  const s = summary.data;
+  // Ignore data left over from the previously selected wallet.
+  const s = summary.data && (summary.data.wallet ?? wallet) === wallet ? summary.data : null;
+  const scoped = SCOPED.includes(tab);
+  const head = scoped && s ? s : o;
 
   useEffect(() => {
     if (!toast) return;
@@ -51,45 +61,53 @@ function Dashboard({ me, setMe, reload }) {
     return () => clearTimeout(id);
   }, [toast]);
 
-  const gone = [403, 412].includes(summary.error?.status);
+  const gone = [403, 412].includes(all.error?.status);
   useEffect(() => {
     if (gone) reload();
   }, [gone, reload]);
 
-  if (summary.error?.status === 401) return <Center title="Access denied" text={summary.error.message} />;
-  if (!s) return summary.error ? <Center title="Can't reach the bot" text={summary.error.message} /> : <Center text="Loading…" />;
+  const go = (id) => { setTab(id); window.scrollTo(0, 0); };
+  const changed = (next) => { setMe(next); all.reload(); summary.reload(); };
+
+  if (all.error?.status === 401) return <Center title="Access denied" text={all.error.message} />;
+  if (!o) return all.error ? <Center title="Can't reach the bot" text={all.error.message} /> : <Center text="Loading…" />;
+  const many = o.wallets.length > 1;
 
   return (
     <div className="app">
       <header>
-        <span className={`badge ${s.mode}`}>{s.mode === "live" ? "Live" : "Paper"}</span>
-        {me.wallets?.length > 1 && (
+        <span className={`badge ${o.mode}`}>{o.mode === "live" ? "Live" : "Paper"}</span>
+        {scoped && many && (
           <select className="wallet-pick" aria-label="Trading wallet" value={wallet || ""}
-            onChange={(e) => setWallet(Number(e.target.value))}>
-            {me.wallets.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+            onChange={(e) => setPicked(Number(e.target.value))}>
+            {wallets.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
           </select>
         )}
-        <span className={`status ${s.status}`}>{s.status}</span>
+        {head === o && many && o.running < o.wallets.length
+          ? <span className={`status plain ${o.status}`}>{o.running} of {o.wallets.length} running</span>
+          : <span className={`status ${head.status}`}>{head.status}</span>}
       </header>
-      {summary.error && <div className="banner warn">Connection lost. Showing the last known data.</div>}
-      {!s.healthy && <div className="banner warn">{s.error ? `Engine problem: ${s.error}` : "Waiting for market data…"}</div>}
-      {s.status !== "running" && s.status_reason && (
-        <div className={`banner ${s.status === "halted" ? "bad" : "warn"}`}>{s.status_reason}</div>
-      )}
-      {s.buys_blocked && <div className="banner warn">Daily loss limit reached. Buying resumes tomorrow (UTC).</div>}
+      {(all.error || (scoped && summary.error)) && <div className="banner warn">Connection lost. Showing the last known data.</div>}
+      {(scoped ? (s ? [s] : []) : o.wallets).map((w) => <Alerts key={w.id ?? wallet} s={w} name={!scoped && many ? w.name : ""} />)}
       {me.pending > 0 && tab !== "account" && (
         <button className="banner info" onClick={() => setTab("account")}>
           {me.pending === 1 ? "1 person is" : `${me.pending} people are`} waiting for access. Review
         </button>
       )}
       <main>
-        {tab === "home" && <Home s={s} wallet={q} />}
-        {tab === "positions" && <Positions wallet={q} />}
-        {tab === "history" && <History s={s} wallet={q} />}
-        {tab === "strategy" && <Strategy wallet={q} />}
-        {tab === "controls" && <Controls s={s} wallet={q} refresh={summary.reload} notify={setToast} />}
-        {tab === "wallets" && <Wallets me={me} setMe={setMe} notify={setToast} />}
-        {tab === "account" && <Account me={me} setMe={setMe} reload={reload} notify={setToast} />}
+        {tab === "home" && <Home s={o} onOpen={(id) => { setPicked(id); go("positions"); }} />}
+        {scoped && !s && <Loading q={summary} />}
+        {scoped && s && (
+          <Fragment key={wallet}>
+            {tab === "positions" && <Positions wallet={q} />}
+            {tab === "history" && <History s={s} wallet={q} />}
+            {tab === "strategy" && <Strategy wallet={q} />}
+            {tab === "controls" && <Controls s={s} wallet={q} many={many}
+              refresh={() => Promise.all([summary.reload(), all.reload()])} notify={setToast} />}
+          </Fragment>
+        )}
+        {tab === "wallets" && <Wallets me={me} setMe={changed} notify={setToast} />}
+        {tab === "account" && <Account me={me} setMe={changed} reload={reload} notify={setToast} />}
       </main>
       {toast && (
         <div className={`toast ${toast.bad ? "bad" : ""}`} role="status" onClick={() => setToast(null)}>
@@ -99,7 +117,7 @@ function Dashboard({ me, setMe, reload }) {
       <nav>
         {TABS.map(([id, label, d]) => (
           <button key={id} className={tab === id ? "on" : ""} aria-current={tab === id ? "page" : undefined}
-            onClick={() => { setTab(id); window.scrollTo(0, 0); }}>
+            onClick={() => go(id)}>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d={d} /></svg>
             {label}
             {id === "account" && me.pending > 0 && <i className="count">{me.pending}</i>}
@@ -107,6 +125,21 @@ function Dashboard({ me, setMe, reload }) {
         ))}
       </nav>
     </div>
+  );
+}
+
+function Alerts({ s, name }) {
+  const pre = name ? `${name}: ` : "";
+  return (
+    <>
+      {!s.healthy && <div className="banner warn">{pre}{s.error ? `Engine problem: ${s.error}` : "Waiting for market data…"}</div>}
+      {s.status !== "running" && (s.status_reason || name) && (
+        <div className={`banner ${s.status === "halted" ? "bad" : "warn"}`}>
+          {pre}{s.status_reason || s.status}
+        </div>
+      )}
+      {s.buys_blocked && <div className="banner warn">{pre}Daily loss limit reached. Buying resumes tomorrow (UTC).</div>}
+    </>
   );
 }
 
@@ -153,13 +186,18 @@ function Chart({ points, label }) {
   );
 }
 
-function Home({ s, wallet }) {
+function Home({ s, onOpen }) {
   const [range, setRange] = useState("7d");
-  const eq = usePoll(`/equity?range=${range}&${wallet}`, 30000);
+  const eq = usePoll(`/overview/equity?range=${range}`, 30000);
+  const many = s.wallets.length > 1;
+  const seen = useRef(s.budget);
+  useEffect(() => {
+    if (seen.current !== s.budget) { seen.current = s.budget; eq.reload(); }
+  }, [s.budget]);
   return (
     <>
       <section className="card hero">
-        <span className="muted">Equity (USDT)</span>
+        <span className="muted">{many ? `Total equity, ${s.wallets.length} wallets (USDT)` : "Equity (USDT)"}</span>
         <div className="big">{num(s.equity)}</div>
         <div className={tone(s.pnl)}>{money(s.pnl)} ({spct(s.pnl_pct)}) all time</div>
         {eq.data ? <Chart points={eq.data.points} label={when} /> : <Loading q={eq} />}
@@ -170,18 +208,41 @@ function Home({ s, wallet }) {
         </div>
       </section>
       <section className="grid">
-        <Stat label="Today" value={money(s.day_pnl)} cls={tone(s.day_pnl)} />
-        <Stat label="Invested" value={`${num(s.invested)} · ${pct(s.invested / s.equity, 0)}`} />
+        <Stat label="Today" value={<>{money(s.day_pnl)} <span className={`sub ${tone(s.day_pnl)}`}>{spct(s.day_pnl_pct)}</span></>} cls={tone(s.day_pnl)} />
+        <Stat label="Invested" value={`${num(s.invested)} · ${pct(s.equity ? s.invested / s.equity : 0, 0)}`} />
         <Stat label="Cash" value={num(s.cash)} />
         <Stat label="From peak" value={s.drawdown > 0.0005 ? `−${pct(s.drawdown)}` : "0.0%"} />
       </section>
+      {many && (
+        <>
+          <h3>Breakdown by wallet</h3>
+          <section className="card list">
+            {s.wallets.map((w) => (
+              <button className="row wallet-row" key={w.id} onClick={() => onOpen(w.id)}>
+                <span className="between">
+                  <span className="grow"><b>{w.name}</b><small>{w.title}{w.status !== "running" && ` · ${w.status}`}</small></span>
+                  <span className="right"><b>{num(w.equity)} USDT</b><small className={tone(w.pnl)}>{money(w.pnl)} ({spct(w.pnl_pct)})</small></span>
+                </span>
+                <span className="share" aria-hidden="true"><i style={{ width: `${s.equity ? (w.equity / s.equity) * 100 : 0}%` }} /></span>
+                <span className="facts">
+                  <span><small>Today</small><span className={tone(w.day_pnl)}>{money(w.day_pnl)}</span></span>
+                  <span><small>Allocated</small>{num(w.budget)}</span>
+                  <span><small>Invested</small>{pct(w.equity ? w.invested / w.equity : 0, 0)}</span>
+                  <span><small>Positions</small>{w.positions}</span>
+                </span>
+              </button>
+            ))}
+          </section>
+          <small className="hint">Tap a wallet to see its positions.</small>
+        </>
+      )}
       <h3>Recent activity</h3>
       <section className="card list">
         {s.events.length === 0 && <p className="muted">Nothing yet.</p>}
         {s.events.map((e) => (
           <div key={e.id} className="row event">
             <i className={`dot ${e.level}`} />
-            <div><div>{e.message}</div><small>{when(e.ts)}</small></div>
+            <div><div>{e.message}</div><small>{e.wallet && `${e.wallet} · `}{when(e.ts)}</small></div>
           </div>
         ))}
       </section>
@@ -204,10 +265,10 @@ function Positions({ wallet }) {
             <div className="right"><b>{num(p.value)} USDT</b><small className={tone(p.pnl)}>{money(p.pnl)} ({spct(p.pnl_pct)})</small></div>
           </div>
           <dl>
-            <dt>Entry</dt><dd>{num(p.entry)}</dd>
-            <dt>Price</dt><dd>{num(p.price)}</dd>
+            <dt>Entry</dt><dd>{px(p.entry)}</dd>
+            <dt>Price</dt><dd>{px(p.price)}</dd>
             <dt>Share of equity</dt><dd>{pct(p.weight)}{p.target != null && ` (target ${pct(p.target)})`}</dd>
-            <dt>Stop-loss</dt><dd>{p.stop ? num(p.stop) : "–"}</dd>
+            <dt>Stop-loss</dt><dd>{p.stop ? px(p.stop) : "–"}</dd>
             <dt>Stop held by</dt><dd>{p.stop_on_exchange ? "Exchange order" : "Bot"}</dd>
           </dl>
         </section>
@@ -218,7 +279,7 @@ function Positions({ wallet }) {
         {orders.map((o) => (
           <div className="row between" key={o.client_id}>
             <div><b>{o.side === "BUY" ? "Buy" : "Sell"} {coin(o.symbol)}</b><small>{o.type.replace("_", " ").toLowerCase()} · {+o.qty.toFixed(6)}</small></div>
-            <div className="right">{num(o.stop_price || o.price)}<small>{o.stop_price ? "trigger" : "limit"}</small></div>
+            <div className="right">{px(o.stop_price || o.price)}<small>{o.stop_price ? "trigger" : "limit"}</small></div>
           </div>
         ))}
       </section>
@@ -256,7 +317,7 @@ function History({ s, wallet }) {
                 <b>{num(t.value)} USDT</b>
               </div>
               <div className="between">
-                <small>at {num(t.price)} · fee {num(t.fee, 3)}</small>
+                <small>at {px(t.price)} · fee {num(t.fee, 3)}</small>
                 {t.pnl != null && <small className={tone(t.pnl)}>{money(t.pnl)}</small>}
               </div>
               <small>{t.reason}</small>
@@ -290,6 +351,9 @@ function Strategy({ wallet }) {
         <b className="title">{title}</b>
         <p className="muted">{description}</p>
         {!signals && <p className="muted">Signals appear after the first daily check.</p>}
+        {signals && !Object.values(signals.items).some((g) => g.weight > 0 || g.trends) && (
+          <p className="muted">No coin qualifies right now, so this wallet stays in USDT.</p>
+        )}
         {signals && Object.entries(signals.items).filter(([, g]) => g.weight > 0 || g.trends).map(([sym, g]) => (
           <div className="signal" key={sym}>
             <div className="between"><b>{coin(sym)}</b><span>Target {pct(g.weight)}</span></div>
@@ -350,7 +414,7 @@ const RISK = {
 };
 const toPct = (v) => String(+(v * 100).toFixed(2));
 
-function Controls({ s, wallet, refresh, notify }) {
+function Controls({ s, wallet, many, refresh, notify }) {
   const [ask, setAsk] = useState(null);
   const [busy, setBusy] = useState(false);
   const [risk, setRisk] = useState(null);
@@ -395,7 +459,7 @@ function Controls({ s, wallet, refresh, notify }) {
 
   return (
     <>
-      <h3>Bot controls</h3>
+      <h3>{many ? `Controls for ${s.name}` : "Bot controls"}</h3>
       <div className="stack">
         {s.status === "running"
           ? <button className="btn" onClick={() => setAsk("pause")}>Pause trading</button>
@@ -428,7 +492,7 @@ function Controls({ s, wallet, refresh, notify }) {
         <div className="overlay" onClick={() => !busy && setAsk(null)}>
           <div className="sheet" role="dialog" aria-modal="true" aria-label={ACTIONS[ask][0]} onClick={(e) => e.stopPropagation()}>
             <h2>{ACTIONS[ask][0]}?</h2>
-            <p className="muted">{ACTIONS[ask][1]}</p>
+            <p className="muted">{many && <><b>Only affects {s.name}.</b> </>}{ACTIONS[ask][1]}</p>
             <div className="stack">
               <button className={`btn ${ask === "emergency_stop" ? "danger solid" : "primary"}`} disabled={busy} onClick={run}>
                 {busy ? "Working…" : `Confirm: ${ACTIONS[ask][0].toLowerCase()}`}

@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.accounts import AccountError
+from app.api import overview
 from app.api.auth import AuthError, display_name, verify_init_data
 from app.engine.engine import ControlError, Engine, utc_day
 from app.engine.risk import ENGINE_BOUNDS
@@ -263,9 +264,32 @@ def create_app(m: Manager, on_request=None) -> FastAPI:
 
     api = APIRouter(prefix="/api")
 
+    async def runner(u: dict = Depends(member)) -> dict[int, Engine]:
+        r = m.runners.get(u["id"])
+        if not r or not r.engines:
+            raise HTTPException(412, "Trading is not set up")
+        return dict(r.engines)
+
+    @api.get("/overview")
+    async def get_overview(engines: dict = Depends(runner)):
+        items = []
+        for wid, e in engines.items():
+            items.append({**summary(e), "id": wid, "name": e.label,
+                          "title": catalog.STRATEGIES[e.strategy]["title"],
+                          "positions": sum(not e.is_dust(h) for h in e.store.holdings().values())})
+        group = list(engines.values())
+        return {**overview.combine(items, group, group[0].clock()), "wallets": items,
+                "events": overview.merged_events(group)}
+
+    @api.get("/overview/equity")
+    async def get_overview_equity(range: Literal["1d", "7d", "30d", "all"] = "7d", engines: dict = Depends(runner)):
+        group, span = list(engines.values()), RANGES[range]
+        now = group[0].clock()
+        return {"points": overview.combined_curve(group, now, now - span if span else 0)}
+
     @api.get("/summary")
-    async def get_summary(e: Engine = Depends(engine)):
-        return {**summary(e), "events": e.store.events(8)}
+    async def get_summary(wallet: int | None = None, e: Engine = Depends(engine)):
+        return {**summary(e), "wallet": wallet, "name": e.label, "events": e.store.events(8)}
 
     @api.get("/equity")
     async def get_equity(range: Literal["1d", "7d", "30d", "all"] = "7d", e: Engine = Depends(engine)):

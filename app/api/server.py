@@ -30,6 +30,11 @@ class Control(BaseModel):
     confirm: bool = False
 
 
+class BulkControl(BaseModel):
+    action: Literal["pause", "resume", "emergency_stop"]
+    confirm: bool = False
+
+
 def load_report(path) -> dict | None:
     try:
         return json.loads(path.read_text())
@@ -74,6 +79,21 @@ def live_metrics(e: Engine) -> dict:
             "max_drawdown": float((1 - eq / np.maximum.accumulate(eq)).max()),
             "trades": len(sells), "win_rate": sum(r["pnl"] > 0 for r in sells) / len(sells) if sells else None,
             "exposure": float(np.mean(exposure)) if exposure else None, "fees": s["fees"]}
+
+
+def positions_of(e: Engine) -> dict:
+    eq, sig = e.equity(), (e.store.get("signals") or {}).get("items", {})
+    out = []
+    for sym, h in e.store.holdings().items():
+        if e.is_dust(h):
+            continue
+        price = e.price(sym)
+        value = h["qty"] * price
+        out.append({"symbol": sym, "qty": h["qty"], "entry": h["cost"] / h["qty"], "price": price,
+                    "value": value, "pnl": value - h["cost"], "pnl_pct": value / h["cost"] - 1,
+                    "weight": value / eq, "target": sig.get(sym, {}).get("weight"), "stop": h["stop"],
+                    "stop_on_exchange": bool(h["stop_order"]), "opened_at": h["opened_at"]})
+    return {"positions": out, "orders": e.store.active_orders()}
 
 
 class Claim(BaseModel):
@@ -287,6 +307,62 @@ def create_app(m: Manager, on_request=None) -> FastAPI:
         now = group[0].clock()
         return {"points": overview.combined_curve(group, now, now - span if span else 0)}
 
+    @api.get("/overview/positions")
+    async def all_positions(engines: dict = Depends(runner)):
+        out = {"positions": [], "orders": []}
+        for wid, e in engines.items():
+            for k, rows in positions_of(e).items():
+                out[k] += [{**r, **overview.tag(wid, e)} for r in rows]
+        out["positions"].sort(key=lambda p: -p["value"])
+        return out
+
+    @api.get("/overview/trades")
+    async def all_trades(limit: int = Query(30, ge=1, le=100), offset: int = Query(0, ge=0),
+                         engines: dict = Depends(runner)):
+        return overview.merged_trades(engines, limit, offset)
+
+    @api.get("/overview/activity")
+    async def all_activity(limit: int = Query(30, ge=1, le=100), offset: int = Query(0, ge=0),
+                           engines: dict = Depends(runner)):
+        return overview.activity(engines, limit, offset)
+
+    @api.get("/overview/bots")
+    async def all_bots(engines: dict = Depends(runner)):
+        tested = {r["name"]: r for r in (report or {}).get("strategies", [])}
+        out = []
+        for wid, e in engines.items():
+            bt = tested.get(e.strategy)
+            allowed = catalog.UNIVERSE if e.strategy == "diversified_trend" else catalog.CORE
+            out.append({"id": wid, "description": catalog.STRATEGIES[e.strategy]["description"],
+                        **overview.plan(e, allowed),
+                        "backtest": {"cagr": bt["metrics"]["cagr"], "max_drawdown": bt["metrics"]["max_drawdown"],
+                                     "start": report["start"]} if bt else None,
+                        "limits": {k: getattr(e.risk, k) for k in
+                                   ("max_exposure", "stop_pct", "daily_loss_limit", "max_drawdown")}})
+        return {"bots": out}
+
+    @api.post("/overview/control")
+    async def all_control(c: BulkControl, engines: dict = Depends(runner)):
+        if not c.confirm:
+            raise HTTPException(400, "Confirmation required")
+        # "Resume all" leaves halted wallets alone; each of those needs its own confirmation.
+        wanted = {"pause": ("running",), "resume": ("paused",)}.get(c.action)
+        done, failed = 0, []
+        for e in engines.values():
+            if wanted and e.status not in wanted:
+                continue
+            try:
+                await e.control(c.action)
+                done += 1
+            except ControlError as err:
+                failed.append(f"{e.label}: {err}")
+        if failed:
+            raise HTTPException(409, f"{done} of {done + len(failed)} wallets done. " + "; ".join(failed))
+        if not done:
+            raise HTTPException(409, "No wallets needed this change")
+        return {"message": {"pause": "All wallets paused.", "resume": "Paused wallets resumed.",
+                            "emergency_stop": "All bot positions are closed and every wallet is halted."}[c.action]}
+
     @api.get("/summary")
     async def get_summary(wallet: int | None = None, e: Engine = Depends(engine)):
         return {**summary(e), "wallet": wallet, "name": e.label, "events": e.store.events(8)}
@@ -299,18 +375,7 @@ def create_app(m: Manager, on_request=None) -> FastAPI:
 
     @api.get("/positions")
     async def positions(e: Engine = Depends(engine)):
-        eq, sig = e.equity(), (e.store.get("signals") or {}).get("items", {})
-        out = []
-        for sym, h in e.store.holdings().items():
-            if e.is_dust(h):
-                continue
-            price = e.price(sym)
-            value = h["qty"] * price
-            out.append({"symbol": sym, "qty": h["qty"], "entry": h["cost"] / h["qty"], "price": price,
-                        "value": value, "pnl": value - h["cost"], "pnl_pct": value / h["cost"] - 1,
-                        "weight": value / eq, "target": sig.get(sym, {}).get("weight"), "stop": h["stop"],
-                        "stop_on_exchange": bool(h["stop_order"]), "opened_at": h["opened_at"]})
-        return {"positions": out, "orders": e.store.active_orders()}
+        return positions_of(e)
 
     @api.get("/trades")
     async def trades(limit: int = Query(30, ge=1, le=100), offset: int = Query(0, ge=0),

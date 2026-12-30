@@ -17,15 +17,15 @@ UNIVERSE = ("BTCUSDT", "ETHUSDT", "XRPUSDT", "PEPEUSDT", "SOLUSDT", "BNBUSDT", "
 STRATEGIES = {
     "trend_ensemble": {
         "title": "Trend ensemble",
-        "description": "Scale BTC and ETH exposure by how many of five trend horizons are up.",
+        "description": "Buys more BTC and ETH when their prices are rising, and sells when they fall.",
     },
     "breakout_ensemble": {
         "title": "Breakout ensemble",
-        "description": "Combine six breakout horizons on BTC and ETH, each with its own trailing exit.",
+        "description": "Buys BTC and ETH when they reach new highs, and sells after a pullback.",
     },
     "diversified_trend": {
         "title": "Diversified trend",
-        "description": "Hold up to three liquid coins with the strongest risk-adjusted trend, reselected weekly.",
+        "description": "Each week, picks up to three coins with the steadiest rise.",
     },
 }
 

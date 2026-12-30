@@ -1,6 +1,6 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, tg, usePoll } from "./api.js";
-import { Account, Gate, Setup } from "./Account.jsx";
+import { Account, Confirm, Gate, Setup } from "./Account.jsx";
 import { Wallets } from "./Wallets.jsx";
 
 const num = (v, d = 2) => v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -16,7 +16,6 @@ const px = (v) => (v >= 1 || !v ? num(v) : v.toLocaleString("en-US", { maximumSi
 const coin = (s) => s.replace(/USDT$/, "");
 const when = (t) =>
   new Date(t * 1000).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
-const month = (t) => new Date(t * 1000).toLocaleDateString("en-GB", { month: "short", year: "numeric" });
 const toman = (v) => Math.round(v).toLocaleString("en-US");
 
 function moneyView(unit, rate) {
@@ -55,8 +54,7 @@ const TABS = [
   ["home", "Overview", "M3 13h8V3H3zm10 8h8V11h-8zM3 21h8v-6H3zm10-18v6h8V3z"],
   ["positions", "Positions", "M4 19V9m6 10V5m6 14v-7m4 7H2"],
   ["history", "History", "M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z"],
-  ["strategy", "Strategy", "M3 17l6-6 4 4 8-8m0 0h-5m5 0v5"],
-  ["controls", "Controls", "M4 7h10m4 0h2M4 17h4m4 0h8M16 5v4M10 15v4"],
+  ["bot", "Bot", "M5 8h14v11H5zM12 8V4M9 13v1m6-1v1M2 13v2m20-2v2"],
   ["wallets", "Wallets", "M4 7h16v10H4zm0 0l3-3h10l3 3"],
   ["account", "Account", "M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0zM4 21a8 8 0 0 1 16 0"],
 ];
@@ -71,12 +69,10 @@ export default function App() {
   return <Dashboard key={me.mode} me={me} setMe={setMe} reload={reload} />;
 }
 
-const SCOPED = ["positions", "history", "strategy", "controls"];
-
 function Dashboard({ me, setMe, reload }) {
   const [tab, setTab] = useState("home");
   const [toast, setToast] = useState(null);
-  const [picked, setPicked] = useState(null);
+  const [focus, setFocus] = useState(null);
   const [unit, setUnit] = useState(() => {
     try { return localStorage.getItem("quote") === "TMN" ? "TMN" : "USDT"; } catch { return "USDT"; }
   });
@@ -86,14 +82,6 @@ function Dashboard({ me, setMe, reload }) {
   };
   const all = usePoll("/overview");
   const o = all.data;
-  const wallets = o?.wallets || me.wallets || [];
-  const wallet = wallets.some((w) => w.id === picked) ? picked : wallets[0]?.id;
-  const q = wallet ? `wallet=${wallet}` : "";
-  const summary = usePoll(`/summary?${q}`);
-  // Ignore data left over from the previously selected wallet.
-  const s = summary.data && (summary.data.wallet ?? wallet) === wallet ? summary.data : null;
-  const scoped = SCOPED.includes(tab);
-  const head = scoped && s ? s : o;
 
   useEffect(() => {
     if (!toast) return;
@@ -106,8 +94,8 @@ function Dashboard({ me, setMe, reload }) {
     if (gone) reload();
   }, [gone, reload]);
 
-  const go = (id) => { setTab(id); window.scrollTo(0, 0); };
-  const changed = (next) => { setMe(next); all.reload(); summary.reload(); };
+  const go = (id, wallet = null) => { setTab(id); setFocus(wallet); window.scrollTo(0, 0); };
+  const changed = (next) => { setMe(next); all.reload(); };
 
   if (all.error?.status === 401) return <Center title="Access denied" text={all.error.message} />;
   if (!o) return all.error ? <Center title="Can't reach the bot" text={all.error.message} /> : <Center text="Loading…" />;
@@ -117,36 +105,23 @@ function Dashboard({ me, setMe, reload }) {
     <div className="app">
       <header>
         <span className={`badge ${o.mode}`}>{o.mode === "live" ? "Live" : "Paper"}</span>
-        {scoped && many && (
-          <select className="wallet-pick" aria-label="Trading wallet" value={wallet || ""}
-            onChange={(e) => setPicked(Number(e.target.value))}>
-            {wallets.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
-          </select>
-        )}
-        {head === o && many && o.running < o.wallets.length
+        {many && o.running < o.wallets.length
           ? <span className={`status plain ${o.status}`}>{o.running} of {o.wallets.length} running</span>
-          : <span className={`status ${head.status}`}>{head.status}</span>}
+          : <span className={`status ${o.status}`}>{o.status}</span>}
       </header>
-      {(all.error || (scoped && summary.error)) && <div className="banner warn">Connection lost. Showing the last known data.</div>}
-      {(scoped ? (s ? [s] : []) : o.wallets).map((w) => <Alerts key={w.id ?? wallet} s={w} name={!scoped && many ? w.name : ""} />)}
+      {all.error && <div className="banner warn">Connection lost. Showing the last known data.</div>}
+      {o.wallets.map((w) => <Alerts key={w.id} s={w} name={many ? w.name : ""} quiet={tab === "bot"} />)}
       {me.pending > 0 && tab !== "account" && (
         <button className="banner info" onClick={() => setTab("account")}>
           {me.pending === 1 ? "1 person is" : `${me.pending} people are`} waiting for access. Review
         </button>
       )}
       <main>
-        {tab === "home" && <Home s={o} unit={unit} setUnit={chooseUnit} onOpen={(id) => { setPicked(id); go("positions"); }} />}
-        {scoped && !s && <Loading q={summary} />}
-        {scoped && s && (
-          <Fragment key={wallet}>
-            {tab === "positions" && <Positions wallet={q} />}
-            {tab === "history" && <History s={s} wallet={q} />}
-            {tab === "strategy" && <Strategy wallet={q} />}
-            {tab === "controls" && <Controls s={s} wallet={q} many={many}
-              refresh={() => Promise.all([summary.reload(), all.reload()])} notify={setToast} />}
-          </Fragment>
-        )}
-        {tab === "wallets" && <Wallets me={me} setMe={changed} notify={setToast} unit={unit} setUnit={chooseUnit} rate={o.usdt_tmn} />}
+        {tab === "home" && <Home s={o} unit={unit} setUnit={chooseUnit} onOpen={(id) => go("bot", id)} />}
+        {tab === "positions" && <Positions wallets={o.wallets} />}
+        {tab === "history" && <History s={o} />}
+        {tab === "bot" && <Bot s={o} focus={focus} refresh={all.reload} notify={setToast} />}
+        {tab === "wallets" && <Wallets me={me} setMe={changed} notify={setToast} rate={o.usdt_tmn} />}
         {tab === "account" && <Account me={me} setMe={changed} reload={reload} notify={setToast} />}
       </main>
       {toast && (
@@ -168,12 +143,12 @@ function Dashboard({ me, setMe, reload }) {
   );
 }
 
-function Alerts({ s, name }) {
+function Alerts({ s, name, quiet }) {
   const pre = name ? `${name}: ` : "";
   return (
     <>
       {!s.healthy && <div className="banner warn">{pre}{s.error ? `Engine problem: ${s.error}` : "Waiting for market data…"}</div>}
-      {s.status !== "running" && (s.status_reason || name) && (
+      {!quiet && s.status !== "running" && (s.status_reason || name) && (
         <div className={`banner ${s.status === "halted" ? "bad" : "warn"}`}>
           {pre}{s.status_reason || s.status}
         </div>
@@ -276,41 +251,47 @@ function Home({ s, unit, setUnit, onOpen }) {
               </button>
             ))}
           </section>
-          <small className="hint">Tap a wallet to see its positions.</small>
+          <small className="hint">Tap a wallet to manage it.</small>
         </>
       )}
-      <h3>Recent activity</h3>
-      <section className="card list">
-        {s.events.length === 0 && <p className="muted">Nothing yet.</p>}
-        {s.events.map((e) => (
-          <div key={e.id} className="row event">
-            <i className={`dot ${e.level}`} />
-            <div><div>{e.message}</div><small>{e.wallet && `${e.wallet} · `}{when(e.ts)}</small></div>
-          </div>
-        ))}
-      </section>
     </>
   );
 }
 
-function Positions({ wallet }) {
-  const q = usePoll(`/positions?${wallet}`);
+const Tag = ({ item, wallets }) => {
+  const i = Math.max(0, wallets.findIndex((w) => w.id === item.wallet_id));
+  return <span className={`tag t${i % 5}`}>{item.wallet}</span>;
+};
+
+function Positions({ wallets }) {
+  const q = usePoll("/overview/positions");
   if (!q.data) return <Loading q={q} />;
   const { positions, orders } = q.data;
+  const value = positions.reduce((a, p) => a + p.value, 0);
+  const pnl = positions.reduce((a, p) => a + p.pnl, 0);
   return (
     <>
       <h3>Open positions</h3>
       {positions.length === 0 && <div className="card muted">No open positions. Everything is in USDT.</div>}
+      {positions.length > 1 && (
+        <section className="grid">
+          <Stat label={`Total in ${positions.length} positions`} value={`${num(value)} USDT`} />
+          <Stat label="Profit / loss" value={<>{money(pnl)} <span className={`sub ${tone(pnl)}`}>{spct(pnl / (value - pnl))}</span></>} cls={tone(pnl)} />
+        </section>
+      )}
       {positions.map((p) => (
-        <section className="card" key={p.symbol}>
+        <section className="card" key={`${p.wallet_id}-${p.symbol}`}>
           <div className="between">
-            <div><b className="title">{coin(p.symbol)}</b><small>{+p.qty.toFixed(6)} {coin(p.symbol)}</small></div>
-            <div className="right"><b>{num(p.value)} USDT</b><small className={tone(p.pnl)}>{money(p.pnl)} ({spct(p.pnl_pct)})</small></div>
+            <div className="grow">
+              <div className="tagged"><b className="title">{coin(p.symbol)}</b><Tag item={p} wallets={wallets} /></div>
+              <small>{+p.qty.toFixed(6)} {coin(p.symbol)}</small>
+            </div>
+            <div className="right nowrap"><b>{num(p.value)} USDT</b><small className={tone(p.pnl)}>{money(p.pnl)} ({spct(p.pnl_pct)})</small></div>
           </div>
           <dl>
             <dt>Entry</dt><dd>{px(p.entry)}</dd>
             <dt>Price</dt><dd>{px(p.price)}</dd>
-            <dt>Share of equity</dt><dd>{pct(p.weight)}{p.target != null && ` (target ${pct(p.target)})`}</dd>
+            <dt>Share of wallet</dt><dd>{pct(p.weight)}{p.target != null && ` (target ${pct(p.target)})`}</dd>
             <dt>Stop-loss</dt><dd>{p.stop ? px(p.stop) : "–"}</dd>
             <dt>Stop held by</dt><dd>{p.stop_on_exchange ? "Exchange order" : "Bot"}</dd>
           </dl>
@@ -320,9 +301,12 @@ function Positions({ wallet }) {
       <section className="card list">
         {orders.length === 0 && <p className="muted">No open orders.</p>}
         {orders.map((o) => (
-          <div className="row between" key={o.client_id}>
-            <div><b>{o.side === "BUY" ? "Buy" : "Sell"} {coin(o.symbol)}</b><small>{o.type.replace("_", " ").toLowerCase()} · {+o.qty.toFixed(6)}</small></div>
-            <div className="right">{px(o.stop_price || o.price)}<small>{o.stop_price ? "trigger" : "limit"}</small></div>
+          <div className="row between" key={`${o.wallet_id}-${o.client_id}`}>
+            <div className="grow">
+              <div className="tagged"><b>{o.side === "BUY" ? "Buy" : "Sell"} {coin(o.symbol)}</b><Tag item={o} wallets={wallets} /></div>
+              <small>{o.type.replace("_", " ").toLowerCase()} · {+o.qty.toFixed(6)}</small>
+            </div>
+            <div className="right nowrap">{px(o.stop_price || o.price)}<small>{o.stop_price ? "trigger" : "limit"}</small></div>
           </div>
         ))}
       </section>
@@ -330,17 +314,47 @@ function Positions({ wallet }) {
   );
 }
 
-function History({ s, wallet }) {
-  const [items, setItems] = useState([]);
-  const [total, setTotal] = useState(null);
-  const [error, setError] = useState("");
-  const load = (offset) =>
-    api(`/trades?limit=30&offset=${offset}&${wallet}`).then((d) => {
-      setItems((old) => (offset ? [...old, ...d.trades] : d.trades));
-      setTotal(d.total);
-      setError("");
-    }).catch((e) => setError(e.message));
-  useEffect(() => { load(0); }, [s.trades, wallet]);
+function usePaged(path, field, version) {
+  const [state, setState] = useState({ items: [], total: null, error: "" });
+  const [busy, setBusy] = useState(false);
+  const load = (offset) => {
+    setBusy(true);
+    return api(`${path}?limit=30&offset=${offset}`).then((d) => {
+      setState((old) => ({ items: offset ? [...old.items, ...d[field]] : d[field], total: d.total, error: "" }));
+    }).catch((e) => setState((old) => ({ ...old, error: e.message }))).finally(() => setBusy(false));
+  };
+  useEffect(() => { load(0); }, [path, version]);
+  return { ...state, busy, more: () => load(state.items.length) };
+}
+
+function Paged({ list, empty, children }) {
+  return (
+    <>
+      {list.error && <div className="banner warn">{list.error}</div>}
+      {list.total === null && !list.error && <p className="muted pad">Loading…</p>}
+      {list.total === 0 && <div className="card muted">{empty}</div>}
+      {list.items.length > 0 && <section className="card list">{list.items.map(children)}</section>}
+      {list.total > list.items.length && <button className="btn" disabled={list.busy} onClick={list.more}>Show more</button>}
+    </>
+  );
+}
+
+function History({ s }) {
+  const [view, setView] = useState("trades");
+  return (
+    <>
+      <div className="seg views" role="group" aria-label="History view">
+        {[["trades", "Trades"], ["activity", "Activity"]].map(([id, label]) => (
+          <button key={id} className={view === id ? "on" : ""} aria-pressed={view === id} onClick={() => setView(id)}>{label}</button>
+        ))}
+      </div>
+      {view === "trades" ? <Trades s={s} /> : <Activity s={s} />}
+    </>
+  );
+}
+
+function Trades({ s }) {
+  const list = usePaged("/overview/trades", "trades", s.trades);
   return (
     <>
       <section className="grid three">
@@ -348,202 +362,152 @@ function History({ s, wallet }) {
         <Stat label="Realized" value={money(s.realized)} cls={tone(s.realized)} />
         <Stat label="Fees" value={num(s.fees, s.fees < 0.1 ? 3 : 2)} />
       </section>
-      {error && <div className="banner warn">{error}</div>}
-      {total === null && !error && <p className="muted pad">Loading…</p>}
-      {total === 0 && <div className="card muted">No trades yet.</div>}
-      {items.length > 0 && (
-        <section className="card list">
-          {items.map((t) => (
-            <div className="row" key={t.id}>
-              <div className="between">
-                <b><span className={t.side === "BUY" ? "up" : "down"}>{t.side === "BUY" ? "Buy" : "Sell"}</span> {coin(t.symbol)}</b>
-                <b>{num(t.value)} USDT</b>
-              </div>
-              <div className="between">
-                <small>at {px(t.price)} · fee {num(t.fee, 3)}</small>
-                {t.pnl != null && <small className={tone(t.pnl)}>{money(t.pnl)}</small>}
-              </div>
-              <small>{t.reason}</small>
-              <small>{when(t.ts)}</small>
+      <Paged list={list} empty="No trades yet.">
+        {(t) => (
+          <div className="row" key={t.id}>
+            <div className="between">
+              <div className="tagged grow"><b className="nowrap"><span className={t.side === "BUY" ? "up" : "down"}>{t.side === "BUY" ? "Buy" : "Sell"}</span> {coin(t.symbol)}</b><Tag item={t} wallets={s.wallets} /></div>
+              <b className="nowrap">{num(t.value)} USDT</b>
             </div>
-          ))}
-        </section>
-      )}
-      {total > items.length && <button className="btn" onClick={() => load(items.length)}>Show more</button>}
+            <div className="between">
+              <small>at {px(t.price)} · fee {num(t.fee, 3)}</small>
+              {t.pnl != null && <small className={tone(t.pnl)}>{money(t.pnl)}</small>}
+            </div>
+            <small>{t.reason}</small>
+            <small>{when(t.ts)}</small>
+          </div>
+        )}
+      </Paged>
     </>
   );
 }
 
-function Strategy({ wallet }) {
-  const q = usePoll(`/strategy?${wallet}`, 30000);
-  if (!q.data) return <Loading q={q} />;
-  const { title, description, signals, backtest: bt, live, others, mode } = q.data;
-  const m = bt?.metrics;
-  const rows = bt ? [
-    ["Return", spct(m.total_return, 1), spct(live.total_return)],
-    ["Per year", spct(m.cagr, 1), "–"],
-    ["Sharpe ratio", num(m.sharpe), live.sharpe == null ? "–" : num(live.sharpe)],
-    ["Worst drop", pct(m.max_drawdown), pct(live.max_drawdown)],
-    ["Avg invested", pct(bt.exposure, 0), pct(live.exposure, 0)],
-    ["Sales", m.trades, live.trades],
-    ["Winning sales", pct(m.win_rate, 0), pct(live.win_rate, 0)],
-  ] : [];
+function Activity({ s }) {
+  const list = usePaged("/overview/activity", "events", s.events[0]?.id);
   return (
-    <>
-      <section className="card">
-        <b className="title">{title}</b>
-        <p className="muted">{description}</p>
-        {!signals && <p className="muted">Signals appear after the first daily check.</p>}
-        {signals && !Object.values(signals.items).some((g) => g.weight > 0 || g.trends) && (
-          <p className="muted">No coin qualifies right now, so this wallet stays in USDT.</p>
-        )}
-        {signals && Object.entries(signals.items).filter(([, g]) => g.weight > 0 || g.trends).map(([sym, g]) => (
-          <div className="signal" key={sym}>
-            <div className="between"><b>{coin(sym)}</b><span>Target {pct(g.weight)}</span></div>
-            {g.trends && <div className="trends">
-              {Object.entries(g.trends).map(([d, up]) => (
-                <span key={d} className={up ? "on" : ""} aria-label={`${d} day trend ${up ? "up" : "down"}`}>{up ? "↑" : "↓"} {d}d</span>
-              ))}
-            </div>}
-            {!g.trends && g.reason && <small>{g.reason}</small>}
+    <Paged list={list} empty="Nothing yet.">
+      {(e) => (
+        <div key={e.id} className="row event">
+          <i className={`dot ${e.level}`} />
+          <div className="grow">
+            <div>{e.message}</div>
+            <div className="tagged meta"><Tag item={e} wallets={s.wallets} /><small>{when(e.ts)}</small></div>
           </div>
-        ))}
-      </section>
-      {bt ? (
-        <>
-          <h3>Backtest and {mode === "live" ? "live" : "paper"} results</h3>
-          <section className="card">
-            <table>
-              <thead><tr><th></th><th>Backtest<small>{month(bt.start)} – {month(bt.end)}</small></th>
-                <th>{mode === "live" ? "Live" : "Paper"}<small>{live.days < 1 ? "under 1 day" : `${Math.floor(live.days)} days`}</small></th></tr></thead>
-              <tbody>{rows.map(([k, a, b]) => <tr key={k}><td>{k}</td><td>{a}</td><td>{b}</td></tr>)}</tbody>
-            </table>
-            {live.sharpe == null && <small>The {mode} Sharpe ratio needs at least 14 days of data.</small>}
-          </section>
-          <h3>Backtest equity from 100 USDT</h3>
-          <section className="card">
-            <Chart points={bt.curve} label={month} />
-            <small>With doubled costs: {spct(bt.double_cost_metrics.total_return, 1)}. Holding BTC: {spct(bt.benchmark.total_return, 1)} with a worst drop of {pct(bt.benchmark.max_drawdown, 0)}.</small>
-          </section>
-          <h3>Other strategies tested</h3>
-          <section className="card list">
-            {others.map((o) => (
-              <div className="row between" key={o.title}>
-                <div>{o.title}<small>{o.qualified ? "Passed checks" : "Failed checks"}</small></div>
-                <div className="right">{spct(o.total_return, 1)}<small>Sharpe {num(o.sharpe)}</small></div>
-              </div>
-            ))}
-          </section>
-        </>
-      ) : <div className="card muted">No backtest report found.</div>}
-    </>
+        </div>
+      )}
+    </Paged>
   );
 }
 
 const ACTIONS = {
-  pause: ["Pause trading", "The bot stops rebalancing. Open positions and their stop-losses stay in place."],
-  resume: ["Resume trading", "The bot checks its records and starts rebalancing again."],
-  cancel_orders: ["Cancel all orders", "This cancels every open bot order, including stop-losses on the exchange, and pauses trading. The bot keeps watching stop levels itself until you resume."],
-  emergency_stop: ["Emergency stop", "This cancels all bot orders, sells every position the bot holds, and halts trading."],
+  pause: ["Pause", "The bot stops making trades. Coins it already bought stay where they are, with their stop-loss."],
+  resume: ["Resume", "The bot starts trading again."],
+  emergency_stop: ["Emergency stop", "The bot sells every coin it bought and stops trading."],
+};
+const limit = (v) => `${+(v * 100).toFixed(1)}%`;
+const STATUS = { running: "Running", paused: "Paused", halted: "Stopped" };
+const names = (list) => {
+  const c = list.map(coin);
+  return c.length < 2 ? c.join("") : `${c.slice(0, -1).join(", ")} and ${c[c.length - 1]}`;
 };
 
-const RISK = {
-  target_vol: ["Target volatility", "Higher means larger positions"],
-  max_exposure: ["Max invested", "Largest share of equity in coins"],
-  stop_pct: ["Emergency stop distance", "How far below the price the stop sits"],
-  daily_loss_limit: ["Daily loss limit", "Stops buying for the day"],
-  max_drawdown: ["Max drawdown", "Closes positions and halts the bot"],
-  max_spread: ["Max spread", "Skips buys when the spread is wider"],
-};
-const toPct = (v) => String(+(v * 100).toFixed(2));
+function doing(w, bot) {
+  if (w.status !== "running") {
+    const held = bot.held.length ? ` Still holding ${names(bot.held)}.` : "";
+    return `${w.status_reason || STATUS[w.status]}.${held}`.replace("..", ".");
+  }
+  return {
+    holding: `Holding ${names(bot.held)}.`,
+    checking: "Checking the market…",
+    waiting: "Waiting in USDT for a clearer uptrend.",
+    too_small: "Waiting in USDT. The amount it wants to buy is below the 1 USDT minimum order.",
+    pending: `Waiting in USDT. Watching ${names(bot.wanted)} for a buy.`,
+  }[bot.state];
+}
 
-function Controls({ s, wallet, many, refresh, notify }) {
+function Bot({ s, focus, refresh, notify }) {
+  const q = usePoll("/overview/bots");
   const [ask, setAsk] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [risk, setRisk] = useState(null);
-  const [form, setForm] = useState({});
-  const [error, setError] = useState("");
+  const [open, setOpen] = useState(null);
+  const ready = !!q.data;
+  useEffect(() => {
+    if (ready && focus != null) document.getElementById(`bot-${focus}`)?.scrollIntoView({ block: "nearest" });
+  }, [ready, focus]);
+  if (!q.data) return <Loading q={q} />;
 
-  const accept = (r) => {
-    setRisk(r);
-    setForm(Object.fromEntries(Object.entries(r.values).map(([k, v]) => [k, toPct(v)])));
-  };
-  useEffect(() => { api(`/risk?${wallet}`).then(accept).catch((e) => setError(e.message)); }, [wallet]);
+  const many = s.wallets.length > 1;
+  const anyRunning = s.wallets.some((w) => w.status === "running");
+  const anyPaused = s.wallets.some((w) => w.status === "paused");
 
   const run = async () => {
-    setBusy(true);
+    const path = ask.wallet ? `/control?wallet=${ask.wallet.id}` : "/overview/control";
     try {
-      const r = await api(`/control?${wallet}`, { method: "POST", body: { action: ask, confirm: true } });
+      const r = await api(path, { method: "POST", body: { action: ask.action, confirm: true } });
       notify({ text: r.message });
       tg?.HapticFeedback?.notificationOccurred("success");
-    } catch (e) {
-      notify({ text: e.message, bad: true });
-    }
-    await refresh();
-    setBusy(false);
-    setAsk(null);
-  };
-
-  const changes = risk ? Object.fromEntries(Object.entries(form)
-    .filter(([k, v]) => v !== toPct(risk.values[k])).map(([k, v]) => [k, +(Number(v) / 100).toFixed(6)])) : {};
-  const invalid = risk && Object.keys(form).some((k) => {
-    const v = Number(form[k]) / 100, [lo, hi] = risk.bounds[k];
-    return form[k] === "" || !(v >= lo - 1e-9 && v <= hi + 1e-9);
-  });
-  const save = async (e) => {
-    e.preventDefault();
-    try {
-      accept(await api(`/risk?${wallet}`, { method: "PUT", body: changes }));
-      notify({ text: "Risk settings saved." });
-    } catch (err) {
-      notify({ text: err.message, bad: true });
+    } finally {
+      await Promise.all([refresh(), q.reload()]);
     }
   };
+  const target = ask && (ask.wallet ? (many ? ask.wallet.name : "the bot") : ask.action === "resume" ? "paused wallets" : "all wallets");
 
   return (
     <>
-      <h3>{many ? `Controls for ${s.name}` : "Bot controls"}</h3>
-      <div className="stack">
-        {s.status === "running"
-          ? <button className="btn" onClick={() => setAsk("pause")}>Pause trading</button>
-          : <button className="btn primary" onClick={() => setAsk("resume")}>Resume trading</button>}
-        <button className="btn" onClick={() => setAsk("cancel_orders")}>Cancel all orders</button>
-        <button className="btn danger" onClick={() => setAsk("emergency_stop")}>Emergency stop</button>
-      </div>
-      <h3>Risk settings</h3>
-      {error && <div className="banner warn">{error}</div>}
-      {risk && (
-        <form className="card list" onSubmit={save}>
-          {Object.entries(RISK).map(([k, [label, hint]]) => {
-            const [lo, hi] = risk.bounds[k];
-            const v = Number(form[k]) / 100;
-            const bad = form[k] === "" || !(v >= lo - 1e-9 && v <= hi + 1e-9);
-            return (
-              <label className="row between" key={k}>
-                <div>{label}<small className={bad ? "down" : ""}>{bad ? `Enter ${toPct(lo)} to ${toPct(hi)}` : hint}</small></div>
-                <span className="input">
-                  <input aria-label={`${label} (%)`} type="number" inputMode="decimal" step="any" min={toPct(lo)} max={toPct(hi)} value={form[k]}
-                    aria-invalid={bad} onChange={(e) => setForm({ ...form, [k]: e.target.value })} />%
-                </span>
-              </label>
-            );
-          })}
-          <button className="btn primary" disabled={invalid || !Object.keys(changes).length}>Save settings</button>
-        </form>
+      {many && (anyRunning || anyPaused) && (
+        <div className="pair top">
+          {anyRunning && <button className="btn" onClick={() => setAsk({ action: "pause" })}>Pause all</button>}
+          {anyPaused && <button className="btn primary" onClick={() => setAsk({ action: "resume" })}>Resume all</button>}
+        </div>
+      )}
+      {s.wallets.map((w) => {
+        const bot = q.data.bots.find((b) => b.id === w.id);
+        if (!bot) return null;
+        const running = w.status === "running";
+        const canStop = w.status !== "halted" || w.positions > 0;
+        const shown = open === w.id;
+        return (
+          <section className={`card bot ${focus === w.id ? "focus" : ""}`} id={`bot-${w.id}`} key={w.id}>
+            <div className="between">
+              <div className="grow"><b className="title">{w.name}</b><small>{w.title} · {num(w.equity)} USDT</small></div>
+              <span className={`status ${w.status}`}>{STATUS[w.status] || w.status}</span>
+            </div>
+            <p className="doing">{doing(w, bot)}</p>
+            <div className="pair">
+              <button className={`mini ${running ? "" : "primary"}`} onClick={() => setAsk({ action: running ? "pause" : "resume", wallet: w })}>
+                {running ? "Pause" : "Resume"}
+              </button>
+              {canStop && <button className="mini danger" onClick={() => setAsk({ action: "emergency_stop", wallet: w })}>Emergency stop</button>}
+            </div>
+            <button className="link more" aria-expanded={shown} onClick={() => setOpen(shown ? null : w.id)}>
+              {shown ? "Hide details" : "How it works"}
+            </button>
+            {shown && (
+              <div className="details">
+                <p>{bot.description} It checks the market once a day.</p>
+                <ul className="tips">
+                  <li>Invests at most {limit(bot.limits.max_exposure)} of this wallet.</li>
+                  <li>Sells a coin if it drops {limit(bot.limits.stop_pct)} from its price at the daily check.</li>
+                  <li>Stops buying for the day after a {limit(bot.limits.daily_loss_limit)} daily loss.</li>
+                  <li>Sells everything and stops if the wallet falls {limit(bot.limits.max_drawdown)} from its high.</li>
+                </ul>
+                {bot.backtest && (
+                  <small>
+                    In a test on prices since {new Date(bot.backtest.start * 1000).getFullYear()}, this strategy made about {spct(bot.backtest.cagr, 1)} a year
+                    and its worst drop was {pct(bot.backtest.max_drawdown, 0)}. Future results can differ.
+                  </small>
+                )}
+              </div>
+            )}
+          </section>
+        );
+      })}
+      {many && s.wallets.some((w) => w.status !== "halted" || w.positions > 0) && (
+        <button className="btn danger" onClick={() => setAsk({ action: "emergency_stop" })}>Emergency stop all wallets</button>
       )}
       {ask && (
-        <div className="overlay" onClick={() => !busy && setAsk(null)}>
-          <div className="sheet" role="dialog" aria-modal="true" aria-label={ACTIONS[ask][0]} onClick={(e) => e.stopPropagation()}>
-            <h2>{ACTIONS[ask][0]}?</h2>
-            <p className="muted">{many && <><b>Only affects {s.name}.</b> </>}{ACTIONS[ask][1]}</p>
-            <div className="stack">
-              <button className={`btn ${ask === "emergency_stop" ? "danger solid" : "primary"}`} disabled={busy} onClick={run}>
-                {busy ? "Working…" : `Confirm: ${ACTIONS[ask][0].toLowerCase()}`}
-              </button>
-              <button className="btn" disabled={busy} onClick={() => setAsk(null)}>Go back</button>
-            </div>
-          </div>
-        </div>
+        <Confirm danger={ask.action === "emergency_stop"} title={`${ACTIONS[ask.action][0]} ${ask.action === "emergency_stop" ? `for ${target}` : target}?`}
+          text={ACTIONS[ask.action][1]} label={`Confirm: ${ACTIONS[ask.action][0].toLowerCase()}`}
+          onConfirm={run} onClose={() => setAsk(null)} />
       )}
     </>
   );

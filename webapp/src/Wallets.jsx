@@ -7,7 +7,15 @@ const qty = (v) => Number(v || 0).toLocaleString("en-US", { maximumFractionDigit
 const floor2 = (v) => Math.floor(v * 100 + 1e-6) / 100;
 const toman = (v) => Math.round(v).toLocaleString("en-US");
 
-export function Wallets({ me, setMe, notify, unit, setUnit, rate }) {
+const usdt = (v) => `${num(v)} USDT`;
+const tmn = (v, rate) => `${toman(v * rate)} TMN`;
+const DUST = 0.1;
+
+const Both = ({ v, rate }) => (
+  <div className="right nowrap"><b>{usdt(v)}</b>{rate > 0 && <small>{tmn(v, rate)}</small>}</div>
+);
+
+export function Wallets({ me, setMe, notify, rate }) {
   const q = usePoll("/account/wallet", 15000);
   const strategies = (me.strategies || []).filter((s) => s.qualified);
   const [name, setName] = useState("");
@@ -17,6 +25,7 @@ export function Wallets({ me, setMe, notify, unit, setUnit, rate }) {
   const [ask, setAsk] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [dust, setDust] = useState(false);
   const data = q.data;
   const wallets = data?.wallets || me.wallets || [];
   const live = me.mode === "live";
@@ -24,10 +33,12 @@ export function Wallets({ me, setMe, notify, unit, setUnit, rate }) {
   const value = Number(budget);
   const tooMuch = room != null && value > room + 0.01;
   const picked = strategies.find((s) => s.name === strategy);
-  const liveRate = data?.usdt_tmn || rate;
-  const tmn = unit === "TMN" && liveRate > 0;
-  const show = (v) => (tmn ? `${toman(v * liveRate)} TMN` : `${num(v)} USDT`);
-  const both = (v) => (tmn ? `${show(v)} · ${num(v)} USDT` : show(v));
+  const fx = data?.usdt_tmn || rate;
+  const approx = (v) => fx > 0 && v > 0 && <small>≈ {tmn(v, fx)}</small>;
+  const coins = data?.coins || [];
+  const small = coins.filter((c) => c.asset !== "USDT" && c.price > 0 && c.value < DUST);
+  const shown = dust ? coins : coins.filter((c) => !small.includes(c));
+  const paper = live ? "" : " (paper)";
 
   const apply = async (fn, ok) => {
     setMe(await fn());
@@ -55,42 +66,47 @@ export function Wallets({ me, setMe, notify, unit, setUnit, rate }) {
 
   return (
     <>
-      {liveRate > 0 && (
-        <div className="quote">
-          <div className="seg" role="group" aria-label="Display currency">
-            {["USDT", "TMN"].map((u) => (
-              <button key={u} type="button" className={unit === u ? "on" : ""} aria-pressed={unit === u}
-                onClick={() => setUnit(u)}>{u}</button>
-            ))}
-          </div>
-          <small>1 USDT = {toman(liveRate)} TMN</small>
-        </div>
-      )}
-      <h3>Wallex wallet</h3>
       {!data && <p className="muted pad">{q.error ? q.error.message : "Loading…"}</p>}
       {data && (
-        <section className="card list">
-          {data.coins.length === 0 && <p className="muted">No coins in this Wallex account.</p>}
-          {data.coins.map((c) => (
-            <div className="row between" key={c.asset}>
-              <div><b>{c.asset}</b><small>{qty(c.free)} free{c.locked ? ` · ${qty(c.locked)} locked` : ""}</small></div>
-              <div className="right"><b>{c.price ? show(c.value) : "–"}</b></div>
+        <>
+          <section className="card hero">
+            <div className="between"><span className="muted">Total balance</span>{fx > 0 && <small>1 USDT = {tmn(1, fx)}</small>}</div>
+            <div className="big">{num(data.total)} <span className="unit">USDT</span></div>
+            {fx > 0 ? <div className="second">{tmn(data.total, fx)}</div> : <small>Toman rate is unavailable right now.</small>}
+            <div className="split">
+              <div><small>Allocated{paper}</small><b>{usdt(data.allocated)}</b>{fx > 0 && <small>{tmn(data.allocated, fx)}</small>}</div>
+              {room != null && (
+                <div><small>Not allocated{paper}</small><b>{usdt(room)}</b>{fx > 0 && <small>{tmn(room, fx)}</small>}</div>
+              )}
             </div>
-          ))}
-          <div className="row between"><span className="muted">Allocated to strategies</span><span>{show(data.allocated)}</span></div>
-          {room != null && (
-            <div className="row between"><span className="muted">Available to allocate</span><b>{show(room)}</b></div>
-          )}
-        </section>
+            {data.capped && <small className="cap">Not allocated shows what you can still give the bot. Its total limit is {num(data.limit, 0)} USDT.</small>}
+          </section>
+          <h3>Wallex wallet</h3>
+          <section className="card list">
+            {coins.length === 0 && <p className="muted">No coins in this Wallex account.</p>}
+            {shown.map((c) => (
+              <div className="row between" key={c.asset}>
+                <div className="grow"><b>{c.asset}</b><small>{qty(c.free)} free{c.locked ? ` · ${qty(c.locked)} locked` : ""}</small></div>
+                {c.price ? <Both v={c.value} rate={fx} /> : <b>–</b>}
+              </div>
+            ))}
+            {small.length > 0 && (
+              <button className="row link wide" aria-expanded={dust} onClick={() => setDust(!dust)}>
+                {dust ? "Hide small balances" : `Show ${small.length} small ${small.length === 1 ? "balance" : "balances"}`}
+              </button>
+            )}
+          </section>
+        </>
       )}
 
       <h3>Trading wallets</h3>
       {wallets.map((w) => (
         <section className="card" key={w.id}>
           <div className="between">
-            <div><b>{w.name}</b><small>{w.title}</small></div>
-            <div className="right"><b>{show(w.budget)}</b><small>{w.running ? `${show(w.equity)} equity` : "Stopped"}</small></div>
+            <div className="grow"><b>{w.name}</b><small>{w.title}</small></div>
+            <Both v={w.budget} rate={fx} />
           </div>
+          <small className="worth">{w.running ? `Worth now ${usdt(w.equity)}${fx > 0 ? ` · ${tmn(w.equity, fx)}` : ""}` : "Stopped"}</small>
           {edit?.id === w.id ? (
             <form onSubmit={async (e) => {
               e.preventDefault();
@@ -99,7 +115,8 @@ export function Wallets({ me, setMe, notify, unit, setUnit, rate }) {
               <label className="field" style={{ marginTop: 14 }}>New budget (USDT)
                 <input type="number" inputMode="decimal" min={me.min_budget} step="any" value={edit.value} autoFocus
                   onChange={(e) => setEdit({ id: w.id, value: e.target.value })} />
-                {room != null && <small>Up to {both(floor2(w.budget + room))}.</small>}
+                {approx(Number(edit.value))}
+                {room != null && <small>Up to {usdt(floor2(w.budget + room))}.</small>}
               </label>
               {error && <div className="banner bad" role="alert">{error}</div>}
               <button className="btn primary" disabled={busy || Number(edit.value) < me.min_budget || Number(edit.value) === w.budget}>
@@ -141,9 +158,10 @@ export function Wallets({ me, setMe, notify, unit, setUnit, rate }) {
           <label className="field">Allocation (USDT)
             <input type="number" inputMode="decimal" min={me.min_budget} step="any" value={budget} aria-invalid={tooMuch}
               onChange={(e) => setBudget(e.target.value)} />
+            {approx(value)}
             <small className={tooMuch ? "down" : ""}>
-              {room != null && room < me.min_budget ? `Only ${both(room)} is left. A wallet needs at least ${me.min_budget} USDT.`
-                : room != null ? `${me.min_budget} to ${both(room)} available. Each wallet trades only its own amount.`
+              {room != null && room < me.min_budget ? `Only ${usdt(room)} is left. A wallet needs at least ${me.min_budget} USDT.`
+                : room != null ? `${me.min_budget} to ${usdt(room)} available. Each wallet trades only its own amount.`
                 : "Each wallet trades only its own amount."}
             </small>
           </label>

@@ -412,6 +412,7 @@ class Manager:
             raise AccountError("Could not read your Wallex balances. Try again in a moment.") from e
         finally:
             await client.close()
+        rate = await self.shared.usdt_tmn()
         coins = []
         for asset, (total, locked) in sorted(balances.items()):
             if total <= 0 and locked <= 0:
@@ -421,23 +422,28 @@ class Manager:
             if asset != "USDT":
                 book = self.feed.books.get(sym)
                 price = book.mid if book and book.mid else (markets[sym].price if sym in markets else 0.0)
+                if not price and rate:  # toman itself, or a coin traded only against toman
+                    tmn = markets.get(asset + "TMN")
+                    price = (1.0 if asset == "TMN" else tmn.price if tmn else 0.0) / rate
             coins.append({"asset": asset, "total": total, "locked": locked, "free": max(total - locked, 0.0),
                           "price": price, "value": total * price})
         coins.sort(key=lambda c: (c["asset"] != "USDT", -c["value"]))
         u = self.accounts.get(uid)
         allocated = self.accounts.allocated(uid)
         free_usdt = next((c["free"] for c in coins if c["asset"] == "USDT"), 0.0)
-        unallocated = None
+        unallocated, limit, capped = None, None, False
         if u["mode"]:
             limit = self.s.live_max_budget if u["mode"] == "live" else MAX_PAPER_BUDGET
             room = max(limit - allocated, 0.0)
             if u["mode"] == "live":
                 spare = max(free_usdt - self._reserved_cash(uid, u["mode"]), 0.0)
                 unallocated = min(room, spare)
+                capped = spare - room >= 0.01
             else:
                 unallocated = room
-        return {"coins": coins, "allocated": allocated, "unallocated": unallocated,
-                "wallets": self.wallet_summaries(uid), "usdt_tmn": await self.shared.usdt_tmn()}
+        return {"coins": coins, "total": sum(c["value"] for c in coins), "allocated": allocated,
+                "unallocated": unallocated, "limit": limit, "capped": capped,
+                "wallets": self.wallet_summaries(uid), "usdt_tmn": rate}
 
     def wallet_summaries(self, uid) -> list[dict]:
         out = []

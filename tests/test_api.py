@@ -361,3 +361,44 @@ async def test_live_wallets_share_one_account(anon, manager):
         await run(e)
     assert all(e.status == "running" for e in manager.engines(42))
     assert (await anon.delete(f"/api/wallets/{wid}")).status_code == 400
+
+
+async def test_combined_pages(client, manager, monkeypatch):
+    await manager.add_wallet(42, "Two", "breakout_ensemble", 50)
+    for e in manager.engines(42):
+        await run(e)
+    a, b = manager.engines(42)
+    b.store.x("UPDATE trades SET ts=ts+10")
+
+    p = (await client.get("/api/overview/positions")).json()
+    assert {x["wallet"] for x in p["positions"]} == {"Main", "Two"}
+    assert {x["wallet"] for x in p["orders"]} == {"Main", "Two"}
+    t = (await client.get("/api/overview/trades?limit=3")).json()
+    rest = (await client.get("/api/overview/trades?limit=3&offset=3")).json()
+    rows = t["trades"] + rest["trades"]
+    assert len(rows) == t["total"] and len({r["id"] for r in rows}) == len(rows)
+    assert rows[0]["wallet"] == "Two" and rows[-1]["wallet"] == "Main"
+    ev = (await client.get("/api/overview/activity")).json()
+    assert {x["wallet"] for x in ev["events"]} == {"Main", "Two"}
+
+    bots = (await client.get("/api/overview/bots")).json()["bots"]
+    assert [x["state"] for x in bots] == ["holding", "holding"] and bots[0]["backtest"]
+    b.store.x("DELETE FROM holdings")
+    b.store.set("signals", {"ts": 0, "items": {"BTCUSDT": {"weight": 0.01}}})
+    assert (await client.get("/api/overview/bots")).json()["bots"][1]["state"] == "too_small"
+
+    assert (await client.post("/api/overview/control", json={"action": "pause"})).status_code == 400
+    ok = {"confirm": True}
+    assert (await client.post("/api/overview/control", json={"action": "pause", **ok})).status_code == 200
+    assert a.status == b.status == "paused"
+    b.store.set("status", "halted")
+    assert (await client.post("/api/overview/control", json={"action": "resume", **ok})).status_code == 200
+    assert (a.status, b.status) == ("running", "halted")
+    b.markets = {}
+    r = await client.post("/api/overview/control", json={"action": "emergency_stop", **ok})
+    assert r.status_code == 409 and "Two" in r.json()["detail"] and a.status == "halted"
+
+    async def balances(self):
+        return {"USDT": (100.0, 0.0), "TMN": (600000.0, 0.0)}
+    monkeypatch.setattr(FakeWallex, "balances", balances)
+    assert (await client.get("/api/account/wallet")).json()["total"] == pytest.approx(102)

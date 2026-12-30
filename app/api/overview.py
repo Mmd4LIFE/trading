@@ -71,3 +71,48 @@ def merged_events(engines: list[Engine], limit: int = 10) -> list[dict]:
                         "wallet": e.label if len(engines) > 1 else ""})
     out.sort(key=lambda ev: -ev["ts"])
     return out[:limit]
+
+
+def tag(wid: int, e: Engine) -> dict:
+    return {"wallet_id": wid, "wallet": e.label}
+
+
+def merged_trades(engines: dict[int, Engine], limit: int = 30, offset: int = 0) -> dict:
+    out, total = [], 0
+    for wid, e in engines.items():
+        total += e.store.q("SELECT COUNT(*) n FROM trades")[0]["n"]
+        rows = e.store.q("SELECT * FROM trades ORDER BY ts DESC, id DESC LIMIT ?", offset + limit)
+        out += [{**t, "id": f"{wid}-{t['id']}", **tag(wid, e)} for t in rows]
+    out.sort(key=lambda t: -t["ts"])
+    return {"trades": out[offset:offset + limit], "total": total}
+
+
+def activity(engines: dict[int, Engine], limit: int = 30, offset: int = 0) -> dict:
+    out, total = [], 0
+    for wid, e in engines.items():
+        total += e.store.q("SELECT COUNT(*) n FROM events")[0]["n"]
+        prefix = f"{e.label}: "
+        for ev in e.store.q("SELECT * FROM events ORDER BY ts DESC, id DESC LIMIT ?", offset + limit):
+            msg = ev["message"].removeprefix(prefix) if e.label else ev["message"]
+            out.append({**ev, "id": f"{wid}-{ev['id']}", "message": msg, **tag(wid, e)})
+    out.sort(key=lambda ev: -ev["ts"])
+    return {"events": out[offset:offset + limit], "total": total}
+
+
+def plan(e: Engine, allowed: tuple[str, ...]) -> dict:
+    """What a wallet holds now, and why it may be holding nothing."""
+    held = [s for s, h in e.store.holdings().items() if not e.is_dust(h)]
+    signals = e.store.get("signals")
+    if not signals:
+        return {"held": held, "state": "holding" if held else "checking", "wanted": []}
+    eq = e.equity()
+    wanted = {s: v["weight"] for s, v in signals["items"].items() if v.get("weight", 0) > 0 and s in allowed}
+    if held:
+        state = "holding"
+    elif not wanted:
+        state = "waiting"
+    elif all(w * eq < e.min_notional(s) * 1.1 for s, w in wanted.items()):
+        state = "too_small"
+    else:
+        state = "pending"
+    return {"held": held, "state": state, "wanted": sorted(wanted, key=lambda s: -wanted[s])}
